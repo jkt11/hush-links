@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+build
+.env
+.env.*
+*.log
+.DS_Store
+.vscode/
+contracts/target/
+contracts/.anchor/
+contracts/node_modules/
+**/*.so
+**/test-ledger/

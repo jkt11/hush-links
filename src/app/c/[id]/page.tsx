@@ -1,0 +1,239 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import { useParams } from "next/navigation";
+import { Connection, PublicKey, Transaction } from "@solana/web3.js";
+import { Building2, Check, Copy, CreditCard, ExternalLink, KeyRound, Lock, ShieldCheck, Smartphone, Wallet } from "lucide-react";
+import {
+  DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx, calculateProtocolFee,
+  fetchHushLink, formatAssetAmount, getOrCreateInstantWallet, keypairFromFragmentSecret,
+} from "@/lib/hush-links";
+import { isValidSolanaAddress } from "@/lib/solana";
+
+type Avenue = "instant" | "wallet" | "exchange" | "fiat";
+
+export default function ClaimPage() {
+  const params = useParams<{ id: string }>();
+  const [linkData, setLinkData] = useState<DecodedHushLink | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [secretStr, setSecretStr] = useState("");
+  const [avenue, setAvenue] = useState<Avenue>("instant");
+  const [customAddress, setCustomAddress] = useState("");
+  const [exchangeName, setExchangeName] = useState("Binance");
+  const [pin, setPin] = useState("");
+  const [claiming, setClaiming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [claimedResult, setClaimedResult] = useState<{
+    signature: string; recipient: string; instantSecret: string | null;
+  } | null>(null);
+
+  const connection = useMemo(() => new Connection(RPC_URL, "confirmed"), []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") setSecretStr(window.location.hash.replace(/^#/, "").trim());
+    async function load() {
+      try {
+        const pda = new PublicKey(params.id);
+        setLinkData(await fetchHushLink(connection, pda));
+      } catch {
+        setLinkData(null);
+      } finally {
+        setLoading(false);
+      }
+    }
+    if (params?.id) load();
+  }, [params?.id, connection]);
+
+  async function handleClaim(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!linkData || avenue === "fiat") return;
+
+    const claimKp = keypairFromFragmentSecret(secretStr);
+    if (!claimKp || !claimKp.publicKey.equals(linkData.claimPubkey)) {
+      return setError("Invalid or missing secret key in URL #fragment.");
+    }
+    if (linkData.hasPin && !/^\d{4}$/.test(pin)) {
+      return setError("Enter the 4-digit release PIN provided by the sender.");
+    }
+
+    let recipientPubkey: PublicKey;
+    let instantSecret: string | null = null;
+
+    if (avenue === "instant") {
+      const wallet = getOrCreateInstantWallet();
+      recipientPubkey = wallet.keypair.publicKey;
+      instantSecret = wallet.secretKeyBase58;
+    } else {
+      if (!isValidSolanaAddress(customAddress)) return setError("Paste a valid Solana address.");
+      recipientPubkey = new PublicKey(customAddress.trim());
+    }
+
+    setClaiming(true);
+    try {
+      const metaRes = await fetch("/api/claim");
+      const meta = await metaRes.json();
+      if (!meta.feePayer) throw new Error("Relayer offline");
+
+      const feePayer = new PublicKey(meta.feePayer);
+      const ix = linkData.asset === "SOL"
+        ? buildClaimSolLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey, pin: linkData.hasPin ? pin : null })
+        : buildClaimSplLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey, mint: linkData.mint!, pin: linkData.hasPin ? pin : null });
+
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      const tx = new Transaction({ feePayer, blockhash, lastValidBlockHeight }).add(ix);
+      tx.partialSign(claimKp);
+
+      const serialized = tx.serialize({ requireAllSignatures: false }).toString("base64");
+      const res = await fetch("/api/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transaction: serialized }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Claim failed");
+
+      setClaimedResult({ signature: json.signature, recipient: recipientPubkey.toBase58(), instantSecret });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to claim Hush Link.");
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  if (loading) return <div className="max-w-lg mx-auto py-24 text-center text-[#5C6661] text-[15px]">Verifying on-chain escrow...</div>;
+
+  if (!linkData && !claimedResult) {
+    return (
+      <div className="max-w-lg mx-auto px-5 py-20 text-center space-y-3">
+        <h1 className="text-2xl font-extrabold text-[#17231C]">Link Already Claimed or Invalid</h1>
+        <p className="text-[14px] text-[#5C6661]">This Hush Link escrow PDA no longer exists on devnet (already claimed or recalled by the sender).</p>
+      </div>
+    );
+  }
+
+  const netDisplay = linkData
+    ? `${formatAssetAmount(calculateProtocolFee(linkData.amount, linkData.asset).net, linkData.asset)} ${linkData.asset}`
+    : "";
+
+  return (
+    <div className="max-w-xl w-full mx-auto px-5 py-12 flex flex-col gap-6">
+      {!claimedResult && linkData ? (
+        <form onSubmit={handleClaim} className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 sm:p-8 space-y-6 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.08)]">
+          <div className="text-center space-y-1.5 pb-5 border-b border-[#E2EBE6]">
+            <span className="inline-flex px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] text-xs font-bold">Gasless Hush Link Escrow</span>
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[#17231C]">{netDisplay}</h1>
+            <p className="text-[13px] text-[#5C6661]">Zero wallet connection • Network gas sponsored by hushsend.</p>
+          </div>
+
+          {linkData.hasPin && (
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-bold text-[#B45309] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" /> Enter 4-Digit Release PIN
+              </label>
+              <input type="text" inputMode="numeric" maxLength={4} value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••"
+                className="w-full bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-2.5 font-mono-tabular font-bold text-center text-lg tracking-[0.4em] outline-none" />
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <label className="text-[13px] font-bold text-[#17231C]">Where do you want to receive your funds?</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {[
+                { id: "instant" as Avenue, title: "Instant Hush Wallet", sub: "No app or wallet needed", icon: Smartphone },
+                { id: "wallet" as Avenue, title: "Solana Wallet", sub: "Phantom, Solflare, Ledger", icon: Wallet },
+                { id: "exchange" as Avenue, title: "Crypto Exchange", sub: "Binance, Coinbase, Luno", icon: Building2 },
+                { id: "fiat" as Avenue, title: "Off-Ramp Widget", sub: "Third-party cash-out (Roadmap)", icon: CreditCard },
+              ].map((opt) => {
+                const Icon = opt.icon;
+                const active = avenue === opt.id;
+                return (
+                  <button key={opt.id} type="button" onClick={() => { setAvenue(opt.id); setError(null); }}
+                    className={`p-3.5 rounded-2xl border text-left transition-all flex items-start gap-3 cursor-pointer ${
+                      active ? "bg-[#E7F7F0]/70 border-[#00C076] shadow-xs" : "bg-[#F9FCFA] border-[#E2EBE6] hover:border-[#00C076]/50"
+                    }`}>
+                    <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${active ? "text-[#00C076]" : "text-[#5C6661]"}`} />
+                    <div>
+                      <div className="text-[13px] font-bold text-[#17231C]">{opt.title}</div>
+                      <div className="text-[11px] text-[#5C6661]">{opt.sub}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {avenue === "instant" && (
+            <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[13px] text-[#5C6661] space-y-1">
+              <div className="text-[#17231C] font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#00C076]" /> Self-Custodial Browser Wallet
+              </div>
+              <p>Generates a local Ed25519 Solana wallet in your browser with 0 SOL needed. Export the private key anytime.</p>
+            </div>
+          )}
+
+          {(avenue === "wallet" || avenue === "exchange") && (
+            <div className="space-y-2">
+              {avenue === "exchange" && (
+                <div className="flex items-center justify-between text-[13px] text-[#5C6661]">
+                  <span className="font-medium">Select Exchange:</span>
+                  <select value={exchangeName} onChange={(e) => setExchangeName(e.target.value)}
+                    className="bg-[#F9FCFA] border border-[#E2EBE6] rounded-xl px-3 py-1.5 font-semibold text-[#17231C]">
+                    {["Binance", "Coinbase", "Bybit", "Luno", "VALR", "Other"].map((ex) => <option key={ex}>{ex}</option>)}
+                  </select>
+                </div>
+              )}
+              <input type="text" value={customAddress} onChange={(e) => setCustomAddress(e.target.value)}
+                placeholder={avenue === "exchange" ? `Paste ${exchangeName} Solana (${linkData.asset}) deposit address` : "Paste Solana wallet address"}
+                className="w-full bg-[#F9FCFA] border border-[#E2EBE6] focus:border-[#00C076] rounded-2xl px-4 py-3 font-mono-tabular text-[12px] outline-none" />
+              {avenue === "exchange" && (
+                <p className="text-[12px] text-[#B45309] font-medium">Select the Solana network on {exchangeName} and verify no deposit memo is required before copying your address.</p>
+              )}
+            </div>
+          )}
+
+          {avenue === "fiat" && (
+            <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[13px] text-[#5C6661] space-y-2">
+              <div className="font-bold text-[#17231C]">Modular Third-Party Off-Ramp Widget (Roadmap)</div>
+              <p>In an upcoming release, HushSend will integrate modular third-party off-ramp widgets (subject to provider availability) so recipients can cash out claimed USDC directly. For immediate Devnet testing, select Instant Hush Wallet, Solana Wallet, or Crypto Exchange above.</p>
+            </div>
+          )}
+
+          {error && <div className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[13px] font-medium text-[#DC2626]">{error}</div>}
+
+          <button type="submit" disabled={claiming || avenue === "fiat"}
+            className="w-full py-4 rounded-full bg-[#00C076] hover:bg-[#16C784] disabled:opacity-45 text-[#FFFFFF] font-bold text-[15px] shadow-[0_10px_24px_-6px_rgba(0,192,118,0.5)] cursor-pointer">
+            {claiming ? "Sponsoring Gas & Settling..." : `Claim ${netDisplay} Now`}
+          </button>
+        </form>
+      ) : claimedResult && (
+        <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 sm:p-8 space-y-5 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.08)]">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] font-bold text-[13px]"><Check className="w-4 h-4" /> Claimed Successfully</span>
+            <a href={`https://explorer.solana.com/tx/${claimedResult.signature}?cluster=devnet`} target="_blank" rel="noopener noreferrer"
+              className="text-[13px] font-bold text-[#00C076] hover:underline flex items-center gap-1">Explorer <ExternalLink className="w-3.5 h-3.5" /></a>
+          </div>
+          <div className="bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl p-4 text-[12px] space-y-1">
+            <div className="text-[#5C6661] font-medium">Destination Address</div>
+            <div className="font-mono-tabular font-semibold break-all text-[#17231C]">{claimedResult.recipient}</div>
+          </div>
+          {claimedResult.instantSecret && (
+            <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2.5 text-[13px]">
+              <div className="text-[#B45309] font-bold flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4" /> Back Up Your Instant Wallet Key
+              </div>
+              <p className="text-[#5C6661]">This wallet lives in your browser storage. Copy your Base58 secret key to import into Phantom or Solflare anytime.</p>
+              <button type="button" onClick={() => { navigator.clipboard.writeText(claimedResult.instantSecret!); setCopiedKey(true); setTimeout(() => setCopiedKey(false), 2000); }}
+                className="px-4 py-2 rounded-full bg-[#17231C] text-[#FFFFFF] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer">
+                {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey ? "Private Key Copied" : "Copy Private Key"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

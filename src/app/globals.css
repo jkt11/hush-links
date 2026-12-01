@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #17231c;
+}
+
+body {
+  background: #ffffff;
+  color: #17231c;
+}
+
+.font-mono-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet-adapter-button {
+  background-color: #17231c !important;
+  color: #ffffff !important;
+  border-radius: 9999px !important;
+  height: 38px !important;
+  padding: 0 16px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+}
+
+.wallet-adapter-button:hover {
+  background-color: #00c076 !important;
+}

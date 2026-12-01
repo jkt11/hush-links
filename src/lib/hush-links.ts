@@ -1,0 +1,429 @@
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  TransactionInstruction,
+} from "@solana/web3.js";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import bs58 from "bs58";
+import idl from "@/idl/hush_links.json";
+
+export const PROGRAM_ID = new PublicKey(
+  process.env.NEXT_PUBLIC_HUSH_PROGRAM_ID || "TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak"
+);
+
+export const TREASURY_PUBKEY = new PublicKey(
+  process.env.NEXT_PUBLIC_TREASURY_PUBKEY || "7h5NXsyuvGGYA43X64hddfAxhBFCrxmEgjxHGBpDE7hP"
+);
+
+export const DEVNET_USDC_MINT = new PublicKey(
+  process.env.NEXT_PUBLIC_DEVNET_USDC_MINT || "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+);
+
+export const RPC_URL =
+  process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "https://api.devnet.solana.com";
+
+export type AssetKind = "SOL" | "USDC";
+
+export interface DecodedHushLink {
+  pda: PublicKey;
+  maker: PublicKey;
+  claimPubkey: PublicKey;
+  mint: PublicKey | null;
+  asset: AssetKind;
+  amount: bigint;
+  expiresAt: number;
+  hasPin: boolean;
+  bump: number;
+}
+
+const INSTANT_WALLET_STORAGE_KEY = "hushsend_instant_wallet_v1";
+
+function getDiscriminator(ixName: string): Buffer {
+  const entry = (idl as { instructions: Array<{ name: string; discriminator: number[] }> }).instructions.find(
+    (ix) => ix.name === ixName
+  );
+  if (!entry) {
+    throw new Error(`Missing discriminator for instruction: ${ixName}`);
+  }
+  return Buffer.from(entry.discriminator);
+}
+
+export function generateLinkSecret(): {
+  secretBase58: string;
+  claimKeypair: Keypair;
+  linkPda: PublicKey;
+} {
+  const seed = new Uint8Array(32);
+  crypto.getRandomValues(seed);
+  const claimKeypair = Keypair.fromSeed(seed);
+  const [linkPda] = deriveHushLinkPda(claimKeypair.publicKey);
+  return {
+    secretBase58: bs58.encode(seed),
+    claimKeypair,
+    linkPda,
+  };
+}
+
+export function keypairFromFragmentSecret(secretBase58: string): Keypair | null {
+  try {
+    const raw = bs58.decode(secretBase58.trim());
+    if (raw.length === 32) return Keypair.fromSeed(raw);
+    if (raw.length === 64) return Keypair.fromSecretKey(raw);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function deriveHushLinkPda(claimPubkey: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("hush_link"), claimPubkey.toBuffer()],
+    PROGRAM_ID
+  );
+}
+
+export async function computeSaltedPinHash(
+  claimPubkey: PublicKey,
+  pin: string
+): Promise<Uint8Array> {
+  const pinBytes = new TextEncoder().encode(pin.trim());
+  const combined = new Uint8Array(32 + pinBytes.length);
+  combined.set(claimPubkey.toBytes(), 0);
+  combined.set(pinBytes, 32);
+  const digest = await crypto.subtle.digest("SHA-256", combined);
+  return new Uint8Array(digest);
+}
+
+export function calculateProtocolFee(amount: bigint, asset: AssetKind): {
+  fee: bigint;
+  net: bigint;
+} {
+  const minFee = BigInt(50_000); // 0.00005 SOL or $0.05 USDC
+  const bpsFee = (amount * BigInt(30)) / BigInt(10_000);
+  const fee = bpsFee > minFee ? bpsFee : minFee;
+  const net = amount > fee ? amount - fee : BigInt(0);
+  return { fee, net };
+}
+
+export function formatAssetAmount(raw: bigint, asset: AssetKind): string {
+  const decimals = asset === "SOL" ? 9 : 6;
+  const divisor = BigInt(10 ** decimals);
+  const whole = raw / divisor;
+  const frac = (raw % divisor).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+export function parseAssetAmount(input: string, asset: AssetKind): bigint {
+  const clean = input.trim();
+  if (!clean || Number.isNaN(Number(clean)) || Number(clean) <= 0) {
+    return BigInt(0);
+  }
+  const decimals = asset === "SOL" ? 9 : 6;
+  const [wholePart, fracPart = ""] = clean.split(".");
+  const paddedFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  return BigInt(wholePart || "0") * BigInt(10 ** decimals) + BigInt(paddedFrac);
+}
+
+export async function fetchHushLink(
+  connection: Connection,
+  pda: PublicKey
+): Promise<DecodedHushLink | null> {
+  const info = await connection.getAccountInfo(pda, "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID) || info.data.length < 115) {
+    return null;
+  }
+
+  const data = info.data;
+  let offset = 8; // skip 8-byte Anchor account discriminator
+
+  const maker = new PublicKey(data.subarray(offset, offset + 32));
+  offset += 32;
+
+  const claimPubkey = new PublicKey(data.subarray(offset, offset + 32));
+  offset += 32;
+
+  const hasMint = data[offset] === 1;
+  offset += 1;
+  let mint: PublicKey | null = null;
+  if (hasMint) {
+    mint = new PublicKey(data.subarray(offset, offset + 32));
+    offset += 32;
+  }
+
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const amount = view.getBigUint64(offset, true);
+  offset += 8;
+
+  const expiresAt = Number(view.getBigInt64(offset, true));
+  offset += 8;
+
+  const hasPin = data[offset] === 1;
+  offset += 1;
+  if (hasPin) {
+    offset += 32;
+  }
+
+  const bump = data[offset];
+
+  return {
+    pda,
+    maker,
+    claimPubkey,
+    mint,
+    asset: mint ? "USDC" : "SOL",
+    amount,
+    expiresAt,
+    hasPin,
+    bump,
+  };
+}
+
+function encodeOptionBytes32(val: Uint8Array | null): Buffer {
+  if (!val) return Buffer.from([0]);
+  return Buffer.concat([Buffer.from([1]), Buffer.from(val)]);
+}
+
+function encodeOptionString(val: string | null): Buffer {
+  if (!val || !val.trim()) return Buffer.from([0]);
+  const bytes = Buffer.from(val.trim(), "utf8");
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(bytes.length, 0);
+  return Buffer.concat([Buffer.from([1]), len, bytes]);
+}
+
+export function buildCreateSolLinkIx(params: {
+  maker: PublicKey;
+  claimPubkey: PublicKey;
+  amount: bigint;
+  expiresAt: number;
+  pinHash: Uint8Array | null;
+}): TransactionInstruction {
+  const [hushLink] = deriveHushLinkPda(params.claimPubkey);
+  const disc = getDiscriminator("create_sol_link");
+  const args = Buffer.alloc(32 + 8 + 8);
+  params.claimPubkey.toBuffer().copy(args, 0);
+  const view = new DataView(args.buffer, args.byteOffset, args.byteLength);
+  view.setBigUint64(32, params.amount, true);
+  view.setBigInt64(40, BigInt(params.expiresAt), true);
+
+  const data = Buffer.concat([disc, args, encodeOptionBytes32(params.pinHash)]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.maker, isSigner: true, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function buildClaimSolLinkIx(params: {
+  feePayer: PublicKey;
+  claimAuthority: PublicKey;
+  maker: PublicKey;
+  recipient: PublicKey;
+  pin: string | null;
+}): TransactionInstruction {
+  const [hushLink] = deriveHushLinkPda(params.claimAuthority);
+  const disc = getDiscriminator("claim_sol_link");
+  const data = Buffer.concat([disc, encodeOptionString(params.pin)]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.feePayer, isSigner: true, isWritable: true },
+      { pubkey: params.claimAuthority, isSigner: true, isWritable: false },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: params.recipient, isSigner: false, isWritable: true },
+      { pubkey: TREASURY_PUBKEY, isSigner: false, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+    ],
+    data,
+  });
+}
+
+export function buildCancelSolLinkIx(params: {
+  caller: PublicKey;
+  maker: PublicKey;
+  claimPubkey: PublicKey;
+}): TransactionInstruction {
+  const [hushLink] = deriveHushLinkPda(params.claimPubkey);
+  const data = getDiscriminator("cancel_sol_link");
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.caller, isSigner: true, isWritable: false },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+    ],
+    data,
+  });
+}
+
+export function buildCreateSplLinkIx(params: {
+  maker: PublicKey;
+  claimPubkey: PublicKey;
+  mint?: PublicKey;
+  amount: bigint;
+  expiresAt: number;
+  pinHash: Uint8Array | null;
+}): TransactionInstruction {
+  const mint = params.mint || DEVNET_USDC_MINT;
+  const [hushLink] = deriveHushLinkPda(params.claimPubkey);
+  const makerAta = getAssociatedTokenAddressSync(mint, params.maker);
+  const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
+
+  const disc = getDiscriminator("create_spl_link");
+  const args = Buffer.alloc(32 + 8 + 8);
+  params.claimPubkey.toBuffer().copy(args, 0);
+  const view = new DataView(args.buffer, args.byteOffset, args.byteLength);
+  view.setBigUint64(32, params.amount, true);
+  view.setBigInt64(40, BigInt(params.expiresAt), true);
+
+  const data = Buffer.concat([disc, args, encodeOptionBytes32(params.pinHash)]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.maker, isSigner: true, isWritable: true },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: makerAta, isSigner: false, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: vaultAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function buildClaimSplLinkIx(params: {
+  feePayer: PublicKey;
+  claimAuthority: PublicKey;
+  maker: PublicKey;
+  recipient: PublicKey;
+  mint?: PublicKey;
+  pin: string | null;
+}): TransactionInstruction {
+  const mint = params.mint || DEVNET_USDC_MINT;
+  const [hushLink] = deriveHushLinkPda(params.claimAuthority);
+  const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
+  const recipientAta = getAssociatedTokenAddressSync(mint, params.recipient, true);
+  const treasuryAta = getAssociatedTokenAddressSync(mint, TREASURY_PUBKEY, true);
+
+  const disc = getDiscriminator("claim_spl_link");
+  const data = Buffer.concat([disc, encodeOptionString(params.pin)]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.feePayer, isSigner: true, isWritable: true },
+      { pubkey: params.claimAuthority, isSigner: true, isWritable: false },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: params.recipient, isSigner: false, isWritable: false },
+      { pubkey: TREASURY_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: vaultAta, isSigner: false, isWritable: true },
+      { pubkey: recipientAta, isSigner: false, isWritable: true },
+      { pubkey: treasuryAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function getOrCreateInstantWallet(): {
+  keypair: Keypair;
+  publicKeyBase58: string;
+  secretKeyBase58: string;
+  isNew: boolean;
+} {
+  if (typeof window === "undefined") {
+    const kp = Keypair.generate();
+    return {
+      keypair: kp,
+      publicKeyBase58: kp.publicKey.toBase58(),
+      secretKeyBase58: bs58.encode(kp.secretKey),
+      isNew: true,
+    };
+  }
+
+  const existing = window.localStorage.getItem(INSTANT_WALLET_STORAGE_KEY);
+  if (existing) {
+    try {
+      const secret = bs58.decode(existing);
+      const kp = Keypair.fromSecretKey(secret);
+      return {
+        keypair: kp,
+        publicKeyBase58: kp.publicKey.toBase58(),
+        secretKeyBase58: existing,
+        isNew: false,
+      };
+    } catch {
+      // fall through to regenerate if corrupted
+    }
+  }
+
+  const kp = Keypair.generate();
+  const encoded = bs58.encode(kp.secretKey);
+  window.localStorage.setItem(INSTANT_WALLET_STORAGE_KEY, encoded);
+  return {
+    keypair: kp,
+    publicKeyBase58: kp.publicKey.toBase58(),
+    secretKeyBase58: encoded,
+    isNew: true,
+  };
+}
+
+export function getSavedInstantWallet(): Keypair | null {
+  if (typeof window === "undefined") return null;
+  const existing = window.localStorage.getItem(INSTANT_WALLET_STORAGE_KEY);
+  if (!existing) return null;
+  try {
+    return Keypair.fromSecretKey(bs58.decode(existing));
+  } catch {
+    return null;
+  }
+}
+
+export function buildCancelSplLinkIx(params: {
+  caller: PublicKey;
+  maker: PublicKey;
+  claimPubkey: PublicKey;
+  mint?: PublicKey;
+}): TransactionInstruction {
+  const mint = params.mint || DEVNET_USDC_MINT;
+  const [hushLink] = deriveHushLinkPda(params.claimPubkey);
+  const makerAta = getAssociatedTokenAddressSync(mint, params.maker);
+  const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
+  const data = getDiscriminator("cancel_spl_link");
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.caller, isSigner: true, isWritable: false },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: makerAta, isSigner: false, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: vaultAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
