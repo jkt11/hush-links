@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { Transaction } from "@solana/web3.js";
@@ -12,6 +13,8 @@ import {
 import {
   AssetKind, buildCreateSolLinkIx, buildCreateSplLinkIx, calculateProtocolFee,
   computeSaltedPinHash, formatAssetAmount, generateLinkSecret, parseAssetAmount,
+  deriveHushLinkPda,
+  keypairFromFragmentSecret,
 } from "@/lib/hush-links";
 
 const RECEIVER_CHANNELS = [
@@ -29,6 +32,7 @@ const EXPIRY_OPTIONS = [
 ];
 
 export default function HomePage() {
+  const router = useRouter();
   const { connection } = useConnection();
   const { publicKey, sendTransaction, connected } = useWallet();
   const [asset, setAsset] = useState<AssetKind>("SOL");
@@ -38,9 +42,11 @@ export default function HomePage() {
   const [pin, setPin] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"url" | "code" | null>(null);
+  const [redeemInput, setRedeemInput] = useState("");
+  const [redeemError, setRedeemError] = useState<string | null>(null);
   const [createdLink, setCreatedLink] = useState<{
-    url: string; pda: string; signature: string; amountDisplay: string; hasPin: boolean;
+    url: string; code: string; pda: string; signature: string; amountDisplay: string; hasPin: boolean;
   } | null>(null);
 
   const parsedAmount = useMemo(() => parseAssetAmount(amountInput, asset), [amountInput, asset]);
@@ -71,6 +77,7 @@ export default function HomePage() {
       const origin = typeof window !== "undefined" ? window.location.origin : "https://hushsend.site";
       setCreatedLink({
         url: `${origin}/c/${linkPda.toBase58()}#${secretBase58}`,
+        code: secretBase58,
         pda: linkPda.toBase58(),
         signature,
         amountDisplay: `${formatAssetAmount(parsedAmount, asset)} ${asset}`,
@@ -81,6 +88,21 @@ export default function HomePage() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function handleRedeemCode(e: React.FormEvent) {
+    e.preventDefault();
+    setRedeemError(null);
+    const trimmed = redeemInput.trim();
+    if (!trimmed) return;
+    const hashPart = trimmed.includes("#") ? trimmed.split("#")[1] : trimmed;
+    const kp = keypairFromFragmentSecret(hashPart);
+    if (!kp) {
+      setRedeemError("Enter a valid Claim Code or Hush Link.");
+      return;
+    }
+    const [derivedPda] = deriveHushLinkPda(kp.publicKey);
+    router.push(`/c/${derivedPda.toBase58()}#${hashPart}`);
   }
 
   return (
@@ -220,12 +242,22 @@ export default function HomePage() {
                     <a href={`https://explorer.solana.com/tx/${createdLink.signature}?cluster=devnet`} target="_blank" rel="noopener noreferrer" className="text-[#5C6661] hover:text-[#00C076] font-semibold flex items-center gap-1">Explorer <ExternalLink className="w-3.5 h-3.5" /></a>
                   </div>
                   <div className="bg-[#F9FCFA] border border-[#E2EBE6] p-4 rounded-2xl w-fit mx-auto"><QRCode value={createdLink.url} size={140} /></div>
-                  <div className="flex gap-2 min-w-0">
-                    <input type="text" readOnly value={createdLink.url} className="min-w-0 flex-1 bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl px-3 py-2.5 font-mono-tabular text-[12px] text-[#17231C] outline-none" />
-                    <button type="button" onClick={() => { navigator.clipboard.writeText(createdLink.url); setCopied(true); setTimeout(() => setCopied(false), 2000); }}
-                      className="px-4 py-2.5 rounded-2xl bg-[#00C076] text-[#FFFFFF] text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer">
-                      {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />} {copied ? "Copied" : "Copy"}
-                    </button>
+                  <div className="space-y-2">
+                    <div className="flex gap-2 min-w-0">
+                      <input type="text" readOnly value={createdLink.url} className="min-w-0 flex-1 bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl px-3 py-2.5 font-mono-tabular text-[12px] text-[#17231C] outline-none" />
+                      <button type="button" onClick={() => { navigator.clipboard.writeText(createdLink.url); setCopied("url"); setTimeout(() => setCopied(null), 2000); }}
+                        className="px-4 py-2.5 rounded-2xl bg-[#00C076] text-[#FFFFFF] text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer">
+                        {copied === "url" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />} {copied === "url" ? "Copied Link" : "Copy Link"}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[12px]">
+                      <span className="text-[#5C6661] truncate">No-link mode: <strong className="font-mono-tabular text-[#17231C]">{createdLink.code.slice(0, 10)}...</strong></span>
+                      <button type="button" onClick={() => { navigator.clipboard.writeText(createdLink.code); setCopied("code"); setTimeout(() => setCopied(null), 2000); }}
+                        className="font-bold text-[#00C076] hover:underline flex items-center gap-1 shrink-0 cursor-pointer">
+                        {copied === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copied === "code" ? "Copied Code" : "Copy Claim Code"}
+                      </button>
+                    </div>
                   </div>
                   {createdLink.hasPin && (
                     <div className="p-3 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[12px] font-medium text-[#B45309] flex items-center gap-2">
@@ -238,6 +270,27 @@ export default function HomePage() {
                   </div>
                 </div>
               )}
+
+              <form onSubmit={handleRedeemCode} className="mt-4 bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl p-3.5 sm:p-4 space-y-2">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-bold text-[#17231C] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#00C076]" /> Don&apos;t click links in DMs? Redeem a Claim Code
+                  </span>
+                </div>
+                <div className="flex gap-2 min-w-0">
+                  <input
+                    type="text"
+                    value={redeemInput}
+                    onChange={(e) => setRedeemInput(e.target.value)}
+                    placeholder="Paste Claim Code or Hush Link"
+                    className="min-w-0 flex-1 bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3 py-2 font-mono-tabular text-[12px] text-[#17231C] outline-none"
+                  />
+                  <button type="submit" className="px-3.5 py-2 rounded-xl bg-[#17231C] hover:bg-[#00C076] text-[#FFFFFF] text-[12px] font-bold shrink-0 transition-colors cursor-pointer">
+                    Redeem
+                  </button>
+                </div>
+                {redeemError && <p className="text-[11px] font-medium text-[#DC2626]">{redeemError}</p>}
+              </form>
             </div>
           </div>
         </div>
