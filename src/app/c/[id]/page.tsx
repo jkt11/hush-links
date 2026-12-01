@@ -1,12 +1,22 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { Connection, PublicKey, Transaction } from "@solana/web3.js";
-import { Building2, Check, Copy, CreditCard, ExternalLink, KeyRound, Lock, ShieldCheck, Smartphone, Wallet } from "lucide-react";
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import {
-  DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx, calculateProtocolFee,
-  fetchHushLink, formatAssetAmount, getOrCreateInstantWallet, keypairFromFragmentSecret,
+  createAssociatedTokenAccountInstruction,
+  createTransferCheckedInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import bs58 from "bs58";
+import {
+  ArrowUpRight, Building2, Check, Copy, CreditCard, ExternalLink,
+  KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, Wallet,
+} from "lucide-react";
+import {
+  DEVNET_USDC_MINT, DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx,
+  calculateProtocolFee, fetchHushLink, formatAssetAmount, getOrCreateInstantWallet,
+  keypairFromFragmentSecret, parseAssetAmount,
 } from "@/lib/hush-links";
 import { isValidSolanaAddress } from "@/lib/solana";
 
@@ -25,10 +35,43 @@ export default function ClaimPage() {
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [claimedResult, setClaimedResult] = useState<{
-    signature: string; recipient: string; instantSecret: string | null;
+    signature: string; recipient: string; instantSecret: string | null; asset: "SOL" | "USDC";
   } | null>(null);
 
+  // Instant Wallet live balances & send-out state
+  const [solLamports, setSolLamports] = useState<bigint>(BigInt(0));
+  const [usdcRaw, setUsdcRaw] = useState<bigint>(BigInt(0));
+  const [loadingBalances, setLoadingBalances] = useState(false);
+  const [sendAsset, setSendAsset] = useState<"SOL" | "USDC">("SOL");
+  const [sendTo, setSendTo] = useState("");
+  const [sendAmount, setSendAmount] = useState("");
+  const [sendingOut, setSendingOut] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendTxSig, setSendTxSig] = useState<string | null>(null);
+
   const connection = useMemo(() => new Connection(RPC_URL, "confirmed"), []);
+
+  const refreshInstantBalances = useCallback(async (ownerBase58: string) => {
+    setLoadingBalances(true);
+    try {
+      const owner = new PublicKey(ownerBase58);
+      const lamports = await connection.getBalance(owner, "confirmed");
+      setSolLamports(BigInt(lamports));
+
+      const ata = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, owner);
+      const ataInfo = await connection.getAccountInfo(ata, "confirmed");
+      if (ataInfo && ataInfo.data.length >= 72) {
+        const view = new DataView(ataInfo.data.buffer, ataInfo.data.byteOffset, ataInfo.data.byteLength);
+        setUsdcRaw(view.getBigUint64(64, true));
+      } else {
+        setUsdcRaw(BigInt(0));
+      }
+    } catch {
+      // ignore transient RPC errors
+    } finally {
+      setLoadingBalances(false);
+    }
+  }, [connection]);
 
   useEffect(() => {
     if (typeof window !== "undefined") setSecretStr(window.location.hash.replace(/^#/, "").trim());
@@ -44,6 +87,13 @@ export default function ClaimPage() {
     }
     if (params?.id) load();
   }, [params?.id, connection]);
+
+  useEffect(() => {
+    if (claimedResult?.instantSecret) {
+      setSendAsset(claimedResult.asset);
+      refreshInstantBalances(claimedResult.recipient);
+    }
+  }, [claimedResult, refreshInstantBalances]);
 
   async function handleClaim(e: React.FormEvent) {
     e.preventDefault();
@@ -94,11 +144,116 @@ export default function ClaimPage() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Claim failed");
 
-      setClaimedResult({ signature: json.signature, recipient: recipientPubkey.toBase58(), instantSecret });
+      setClaimedResult({
+        signature: json.signature,
+        recipient: recipientPubkey.toBase58(),
+        instantSecret,
+        asset: linkData.asset,
+      });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to claim Hush Link.");
     } finally {
       setClaiming(false);
+    }
+  }
+
+  function handleFillMax() {
+    setSendError(null);
+    if (sendAsset === "SOL") {
+      const reserve = BigInt(5_000);
+      const maxSol = solLamports > reserve ? solLamports - reserve : BigInt(0);
+      setSendAmount(formatAssetAmount(maxSol, "SOL"));
+    } else {
+      setSendAmount(formatAssetAmount(usdcRaw, "USDC"));
+    }
+  }
+
+  async function handleSendFromInstantWallet(e: React.FormEvent) {
+    e.preventDefault();
+    setSendError(null);
+    setSendTxSig(null);
+    if (!claimedResult?.instantSecret) return;
+
+    if (!isValidSolanaAddress(sendTo)) {
+      return setSendError("Enter a valid destination Solana address.");
+    }
+    const rawAmt = parseAssetAmount(sendAmount, sendAsset);
+    if (rawAmt <= BigInt(0)) {
+      return setSendError("Enter a valid amount greater than 0.");
+    }
+
+    const senderKp = Keypair.fromSecretKey(bs58.decode(claimedResult.instantSecret));
+    const destPubkey = new PublicKey(sendTo.trim());
+
+    if (sendAsset === "SOL") {
+      if (solLamports < rawAmt + BigInt(5_000)) {
+        return setSendError("Insufficient SOL balance (keep 0.000005 SOL for network fee).");
+      }
+    } else {
+      if (usdcRaw < rawAmt) {
+        return setSendError("Insufficient Devnet USDC balance.");
+      }
+      if (solLamports < BigInt(5_000)) {
+        return setSendError("0 SOL for network fee. Export your private key below into Phantom/Solflare or fund ~0.003 SOL on Devnet.");
+      }
+    }
+
+    setSendingOut(true);
+    try {
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      const tx = new Transaction({ feePayer: senderKp.publicKey, blockhash, lastValidBlockHeight });
+
+      if (sendAsset === "SOL") {
+        tx.add(
+          SystemProgram.transfer({
+            fromPubkey: senderKp.publicKey,
+            toPubkey: destPubkey,
+            lamports: Number(rawAmt),
+          })
+        );
+      } else {
+        const sourceAta = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, senderKp.publicKey);
+        const destAta = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, destPubkey, true);
+        const destAtaInfo = await connection.getAccountInfo(destAta, "confirmed");
+        if (!destAtaInfo) {
+          if (solLamports < BigInt(2_100_000)) {
+            setSendingOut(false);
+            return setSendError("Destination needs a USDC token account (~0.0021 SOL rent). Export private key or send to a wallet with USDC initialized.");
+          }
+          tx.add(
+            createAssociatedTokenAccountInstruction(
+              senderKp.publicKey,
+              destAta,
+              destPubkey,
+              DEVNET_USDC_MINT
+            )
+          );
+        }
+        tx.add(
+          createTransferCheckedInstruction(
+            sourceAta,
+            DEVNET_USDC_MINT,
+            destAta,
+            senderKp.publicKey,
+            rawAmt,
+            6
+          )
+        );
+      }
+
+      tx.sign(senderKp);
+      const sig = await connection.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+      await connection.confirmTransaction(sig, "confirmed");
+      setSendTxSig(sig);
+      setSendAmount("");
+      await refreshInstantBalances(claimedResult.recipient);
+    } catch (err: unknown) {
+      setSendError(err instanceof Error ? err.message : "Outgoing transfer failed.");
+    } finally {
+      setSendingOut(false);
     }
   }
 
@@ -170,7 +325,7 @@ export default function ClaimPage() {
               <div className="text-[#17231C] font-bold flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-[#00C076]" /> Self-Custodial Browser Wallet
               </div>
-              <p>Generates a local Ed25519 Solana wallet in your browser with 0 SOL needed. Export the private key anytime.</p>
+              <p>Generates a local Ed25519 Solana wallet in your browser with 0 SOL needed. Send funds out or export your private key anytime.</p>
             </div>
           )}
 
@@ -215,22 +370,125 @@ export default function ClaimPage() {
             <a href={`https://explorer.solana.com/tx/${claimedResult.signature}?cluster=devnet`} target="_blank" rel="noopener noreferrer"
               className="text-[13px] font-bold text-[#00C076] hover:underline flex items-center gap-1">Explorer <ExternalLink className="w-3.5 h-3.5" /></a>
           </div>
+
           <div className="bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl p-4 text-[12px] space-y-1">
             <div className="text-[#5C6661] font-medium">Destination Address</div>
             <div className="font-mono-tabular font-semibold break-all text-[#17231C]">{claimedResult.recipient}</div>
           </div>
+
           {claimedResult.instantSecret && (
-            <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2.5 text-[13px]">
-              <div className="text-[#B45309] font-bold flex items-center gap-1.5">
-                <KeyRound className="w-4 h-4" /> Back Up Your Instant Wallet Key
+            <>
+              <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-bold text-[#17231C]">Instant Wallet Balances (Devnet)</span>
+                  <button
+                    type="button"
+                    onClick={() => refreshInstantBalances(claimedResult.recipient)}
+                    className="text-[12px] font-semibold text-[#00C076] flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingBalances ? "animate-spin" : ""}`} /> Refresh
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-xl p-3">
+                    <div className="text-[11px] text-[#5C6661]">SOL</div>
+                    <div className="font-mono-tabular font-bold text-[15px] text-[#17231C]">
+                      {formatAssetAmount(solLamports, "SOL")}
+                    </div>
+                  </div>
+                  <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-xl p-3">
+                    <div className="text-[11px] text-[#5C6661]">USDC</div>
+                    <div className="font-mono-tabular font-bold text-[15px] text-[#17231C]">
+                      {formatAssetAmount(usdcRaw, "USDC")}
+                    </div>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSendFromInstantWallet} className="pt-2 border-t border-[#E2EBE6] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-bold text-[#17231C] flex items-center gap-1">
+                      <ArrowUpRight className="w-3.5 h-3.5 text-[#00C076]" /> Send to Another Address
+                    </span>
+                    <div className="flex gap-1 bg-[#FFFFFF] border border-[#E2EBE6] rounded-lg p-0.5 text-[11px] font-bold">
+                      {(["SOL", "USDC"] as const).map((sym) => (
+                        <button
+                          key={sym}
+                          type="button"
+                          onClick={() => { setSendAsset(sym); setSendAmount(""); setSendError(null); }}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${sendAsset === sym ? "bg-[#00C076] text-[#FFFFFF]" : "text-[#5C6661]"}`}
+                        >
+                          {sym}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={sendTo}
+                    onChange={(e) => setSendTo(e.target.value)}
+                    placeholder="Recipient Solana wallet or exchange deposit address"
+                    className="w-full bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3.5 py-2.5 font-mono-tabular text-[12px] outline-none"
+                  />
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={sendAmount}
+                      onChange={(e) => setSendAmount(e.target.value)}
+                      placeholder={`Amount (${sendAsset})`}
+                      className="flex-1 bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3.5 py-2.5 font-mono-tabular text-[13px] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleFillMax}
+                      className="px-3 rounded-xl bg-[#FFFFFF] border border-[#E2EBE6] text-[12px] font-bold text-[#17231C] hover:border-[#00C076] cursor-pointer"
+                    >
+                      Max
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={sendingOut}
+                      className="px-4 rounded-xl bg-[#17231C] hover:bg-[#2A3A31] disabled:opacity-45 text-[#FFFFFF] text-[12px] font-bold cursor-pointer"
+                    >
+                      {sendingOut ? "Sending..." : "Send"}
+                    </button>
+                  </div>
+
+                  {sendError && (
+                    <div className="p-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[12px] text-[#DC2626]">
+                      {sendError}
+                    </div>
+                  )}
+                  {sendTxSig && (
+                    <div className="p-2.5 rounded-xl bg-[#E7F7F0] text-[12px] text-[#17231C] flex items-center justify-between">
+                      <span className="font-semibold text-[#00C076]">Sent successfully</span>
+                      <a
+                        href={`https://explorer.solana.com/tx/${sendTxSig}?cluster=devnet`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-bold text-[#00C076] underline flex items-center gap-1"
+                      >
+                        Explorer <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+                </form>
               </div>
-              <p className="text-[#5C6661]">This wallet lives in your browser storage. Copy your Base58 secret key to import into Phantom or Solflare anytime.</p>
-              <button type="button" onClick={() => { navigator.clipboard.writeText(claimedResult.instantSecret!); setCopiedKey(true); setTimeout(() => setCopiedKey(false), 2000); }}
-                className="px-4 py-2 rounded-full bg-[#17231C] text-[#FFFFFF] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer">
-                {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedKey ? "Private Key Copied" : "Copy Private Key"}
-              </button>
-            </div>
+
+              <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2.5 text-[13px]">
+                <div className="text-[#B45309] font-bold flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4" /> Back Up Your Instant Wallet Key
+                </div>
+                <p className="text-[#5C6661]">This wallet lives in your browser storage. Copy your Base58 secret key to import into Phantom or Solflare anytime.</p>
+                <button type="button" onClick={() => { navigator.clipboard.writeText(claimedResult.instantSecret!); setCopiedKey(true); setTimeout(() => setCopiedKey(false), 2000); }}
+                  className="px-4 py-2 rounded-full bg-[#17231C] text-[#FFFFFF] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer">
+                  {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey ? "Private Key Copied" : "Copy Private Key"}
+                </button>
+              </div>
+            </>
           )}
         </div>
       )}
