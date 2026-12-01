@@ -1,6 +1,7 @@
 import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import {
+  ComputeBudgetInstruction,
   ComputeBudgetProgram,
   Connection,
   Keypair,
@@ -8,6 +9,7 @@ import {
   Transaction,
 } from "@solana/web3.js";
 import idl from "@/idl/hush_links.json";
+import { DEVNET_USDC_MINT } from "@/lib/hush-links";
 import { checkRateLimit } from "@/lib/solana";
 
 const RPC_URL =
@@ -20,6 +22,14 @@ const KEYPAIR_PATH =
   process.env.RELAYER_KEYPAIR_PATH ||
   "/home/jkt/.config/solana/devnet-deployer.json";
 
+const MAX_COMPUTE_UNITS = 250_000;
+const MAX_PRIORITY_MICRO_LAMPORTS = 50_000;
+const ALLOWED_SPL_MINTS = new Set([
+  DEVNET_USDC_MINT.toBase58(),
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // Mainnet USDC
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // Mainnet USDT
+]);
+
 let cachedRelayer: Keypair | null = null;
 
 function getRelayerKeypair(): Keypair {
@@ -29,13 +39,24 @@ function getRelayerKeypair(): Keypair {
   return cachedRelayer;
 }
 
-function getAllowedClaimDiscriminators(): Buffer[] {
+function getAllowedClaimDiscriminators(): Map<string, Buffer> {
   const allowed = ["claim_sol_link", "claim_spl_link"];
-  return (
+  const map = new Map<string, Buffer>();
+  for (const ix of (
     idl as { instructions: Array<{ name: string; discriminator: number[] }> }
-  ).instructions
-    .filter((ix) => allowed.includes(ix.name))
-    .map((ix) => Buffer.from(ix.discriminator));
+  ).instructions) {
+    if (allowed.includes(ix.name)) {
+      map.set(ix.name, Buffer.from(ix.discriminator));
+    }
+  }
+  return map;
+}
+
+function getClientIp(req: NextRequest): string {
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || "anon";
 }
 
 export async function GET() {
@@ -56,8 +77,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-real-ip") || "anon";
-  if (!checkRateLimit(`claim:${ip}`, 10, 60_000)) {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(`claim:ip:${ip}`, 10, 60_000)) {
     return NextResponse.json(
       { error: "Too many claim attempts. Please wait a moment." },
       { status: 429 }
@@ -67,9 +88,9 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const txBase64 = body?.transaction;
-    if (!txBase64 || typeof txBase64 !== "string") {
+    if (!txBase64 || typeof txBase64 !== "string" || txBase64.length > 4096) {
       return NextResponse.json(
-        { error: "Missing serialized transaction" },
+        { error: "Invalid serialized transaction" },
         { status: 400 }
       );
     }
@@ -85,40 +106,93 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const allowedDiscriminators = getAllowedClaimDiscriminators();
-    let hasClaimInstruction = false;
+    const discMap = getAllowedClaimDiscriminators();
+    const solDisc = discMap.get("claim_sol_link");
+    const splDisc = discMap.get("claim_spl_link");
+    let claimInstructionCount = 0;
 
     for (const ix of tx.instructions) {
       if (ix.programId.equals(ComputeBudgetProgram.programId)) {
+        const cbType = ComputeBudgetInstruction.decodeInstructionType(ix);
+        if (cbType === "SetComputeUnitLimit") {
+          const { units } = ComputeBudgetInstruction.decodeSetComputeUnitLimit(ix);
+          if (units > MAX_COMPUTE_UNITS) {
+            return NextResponse.json(
+              { error: "Compute unit limit exceeds relayer cap" },
+              { status: 400 }
+            );
+          }
+        } else if (cbType === "SetComputeUnitPrice") {
+          const { microLamports } =
+            ComputeBudgetInstruction.decodeSetComputeUnitPrice(ix);
+          if (microLamports > BigInt(MAX_PRIORITY_MICRO_LAMPORTS)) {
+            return NextResponse.json(
+              { error: "Priority fee exceeds relayer cap" },
+              { status: 400 }
+            );
+          }
+        } else {
+          return NextResponse.json(
+            { error: "Unsupported ComputeBudget instruction" },
+            { status: 400 }
+          );
+        }
         continue;
       }
+
       if (!ix.programId.equals(PROGRAM_ID)) {
         return NextResponse.json(
           { error: "Unauthorized program instruction in claim transaction" },
           { status: 400 }
         );
       }
+
       const disc = ix.data.subarray(0, 8);
-      const isAllowedClaim = allowedDiscriminators.some((allowed) =>
-        allowed.equals(disc)
-      );
-      if (!isAllowedClaim) {
+      const isSolClaim = solDisc ? solDisc.equals(disc) : false;
+      const isSplClaim = splDisc ? splDisc.equals(disc) : false;
+
+      if (!isSolClaim && !isSplClaim) {
         return NextResponse.json(
           { error: "Only claim instructions may be sponsored by relayer" },
           { status: 400 }
         );
       }
-      hasClaimInstruction = true;
+
+      const claimAuthority = ix.keys[1]?.pubkey;
+      if (!claimAuthority) {
+        return NextResponse.json(
+          { error: "Malformed claim instruction accounts" },
+          { status: 400 }
+        );
+      }
+
+      if (!checkRateLimit(`claim:link:${claimAuthority.toBase58()}`, 5, 600_000)) {
+        return NextResponse.json(
+          { error: "Too many attempts on this Hush Link. Try again in 10 minutes." },
+          { status: 429 }
+        );
+      }
+
+      if (isSplClaim) {
+        const mintKey = ix.keys[5]?.pubkey?.toBase58();
+        if (!mintKey || !ALLOWED_SPL_MINTS.has(mintKey)) {
+          return NextResponse.json(
+            { error: "Unsupported SPL token mint for gasless sponsorship" },
+            { status: 400 }
+          );
+        }
+      }
+
+      claimInstructionCount += 1;
     }
 
-    if (!hasClaimInstruction) {
+    if (claimInstructionCount !== 1) {
       return NextResponse.json(
-        { error: "Missing Hush Link claim instruction" },
+        { error: "Transaction must contain exactly one Hush Link claim instruction" },
         { status: 400 }
       );
     }
 
-    // Attach relayer feePayer signature alongside client's claimAuthority signature
     tx.partialSign(relayer);
 
     if (!tx.verifySignatures()) {
@@ -130,7 +204,6 @@ export async function POST(req: NextRequest) {
 
     const connection = new Connection(RPC_URL, "confirmed");
 
-    // Simulate before broadcasting so failed PINs or expired links never burn relayer gas
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
       const logs = sim.value.logs?.join(" | ") || "";
