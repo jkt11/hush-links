@@ -125,7 +125,7 @@ export default function HomePage() {
               </h1>
 
               <p className="text-[15px] sm:text-[17px] text-[#5C6661] leading-[1.6] max-w-[490px]">
-                Drop a link in Telegram, WhatsApp, an X DM, or email. Your recipient opens it like a normal webpage, no seed phrases, no app installs, and <strong className="font-semibold text-[#17231C]">0 SOL needed for gas</strong>, then picks how to receive their funds.
+                Send a link or a <strong className="font-semibold text-[#17231C]">Claim Code</strong> in Telegram, WhatsApp, an X DM, or email. Cautious recipients can bookmark this site and paste the code without clicking links, with no seed phrases, no app installs, and <strong className="font-semibold text-[#17231C]">0 SOL needed for gas</strong>.
               </p>
 
               <div className="pt-1 space-y-2.5">
