@@ -8,6 +8,7 @@ import {
   PublicKey,
   Transaction,
 } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import idl from "@/idl/hush_links.json";
 import { DEVNET_USDC_MINT } from "@/lib/hush-links";
 import { checkRateLimit } from "@/lib/solana";
@@ -24,6 +25,7 @@ const KEYPAIR_PATH =
 
 const MAX_COMPUTE_UNITS = 250_000;
 const MAX_PRIORITY_MICRO_LAMPORTS = 50_000;
+const RELAYER_SPL_FEE = BigInt(process.env.RELAYER_SPL_FEE || "0");
 const ALLOWED_SPL_MINTS = new Set([
   DEVNET_USDC_MINT.toBase58(),
   "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // Mainnet USDC
@@ -59,6 +61,31 @@ function getClientIp(req: NextRequest): string {
   return forwarded || "anon";
 }
 
+function parseOptionStringLength(data: Buffer, offset: number): number | null {
+  if (offset >= data.length) return null;
+  const tag = data[offset];
+  if (tag === 0) return offset + 1;
+  if (tag !== 1 || offset + 5 > data.length) return null;
+  const strLen = data.readUInt32LE(offset + 1);
+  const nextOffset = offset + 5 + strLen;
+  if (nextOffset > data.length) return null;
+  return nextOffset;
+}
+
+function decodeRelayerFeeArg(data: Buffer): bigint | null {
+  // Layout after 8-byte discriminator: pin: Option<String>, relayer_fee: Option<u64>
+  const afterPin = parseOptionStringLength(data, 8);
+  if (afterPin === null || afterPin >= data.length) return null;
+  const tag = data[afterPin];
+  if (tag === 0) {
+    return afterPin + 1 === data.length ? BigInt(0) : null;
+  }
+  if (tag === 1 && afterPin + 9 === data.length) {
+    return data.readBigUInt64LE(afterPin + 1);
+  }
+  return null;
+}
+
 export async function GET() {
   try {
     const relayer = getRelayerKeypair();
@@ -66,6 +93,7 @@ export async function GET() {
       feePayer: relayer.publicKey.toBase58(),
       programId: PROGRAM_ID.toBase58(),
       cluster: process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet",
+      relayerSplFee: RELAYER_SPL_FEE.toString(),
     });
   } catch (err) {
     console.error("Relayer keypair load error:", err);
@@ -174,12 +202,42 @@ export async function POST(req: NextRequest) {
       }
 
       if (isSplClaim) {
-        const mintKey = ix.keys[5]?.pubkey?.toBase58();
-        if (!mintKey || !ALLOWED_SPL_MINTS.has(mintKey)) {
+        const mintKey = ix.keys[5]?.pubkey;
+        if (!mintKey || !ALLOWED_SPL_MINTS.has(mintKey.toBase58())) {
           return NextResponse.json(
             { error: "Unsupported SPL token mint for gasless sponsorship" },
             { status: 400 }
           );
+        }
+
+        const decodedFee = decodeRelayerFeeArg(ix.data);
+        if (decodedFee === null || decodedFee !== RELAYER_SPL_FEE) {
+          return NextResponse.json(
+            { error: "Invalid relayer fee on SPL claim instruction" },
+            { status: 400 }
+          );
+        }
+
+        const relayerAtaMeta = ix.keys[10];
+        if (!relayerAtaMeta) {
+          return NextResponse.json(
+            { error: "Missing relayer token account on SPL claim instruction" },
+            { status: 400 }
+          );
+        }
+
+        if (RELAYER_SPL_FEE > BigInt(0)) {
+          const expectedAta = getAssociatedTokenAddressSync(
+            mintKey,
+            relayer.publicKey,
+            true
+          );
+          if (!relayerAtaMeta.pubkey.equals(expectedAta)) {
+            return NextResponse.json(
+              { error: "Invalid relayer token account address" },
+              { status: 400 }
+            );
+          }
         }
       }
 

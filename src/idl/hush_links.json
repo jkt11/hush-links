@@ -553,6 +553,14 @@
           }
         },
         {
+          "name": "relayer_ata",
+          "docs": [
+            "Optional relayer token account when `relayer_fee` is non-zero"
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
           "name": "token_program"
         },
         {
@@ -569,6 +577,12 @@
           "name": "pin",
           "type": {
             "option": "string"
+          }
+        },
+        {
+          "name": "relayer_fee",
+          "type": {
+            "option": "u64"
           }
         }
       ]
@@ -906,6 +920,26 @@
     },
     {
       "code": 6008,
+      "name": "InvalidRelayerFee",
+      "msg": "Relayer fee cannot be claimed when fee_payer equals recipient"
+    },
+    {
+      "code": 6009,
+      "name": "RelayerFeeTooHigh",
+      "msg": "Requested relayer fee exceeds maximum allowed cap"
+    },
+    {
+      "code": 6010,
+      "name": "MissingRelayerAta",
+      "msg": "Relayer token account is required for non-zero relayer fee"
+    },
+    {
+      "code": 6011,
+      "name": "InvalidRelayerAta",
+      "msg": "Relayer token account owner is invalid"
+    },
+    {
+      "code": 6012,
       "name": "MathOverflow",
       "msg": "Arithmetic overflow or underflow"
     }

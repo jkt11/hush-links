@@ -197,6 +197,16 @@ function encodeOptionString(val: string | null): Buffer {
   return Buffer.concat([Buffer.from([1]), len, bytes]);
 }
 
+function encodeOptionU64(val: bigint | null | undefined): Buffer {
+  if (val === null || val === undefined || val <= BigInt(0)) {
+    return Buffer.from([0]);
+  }
+  const buf = Buffer.alloc(9);
+  buf[0] = 1;
+  buf.writeBigUInt64LE(val, 1);
+  return buf;
+}
+
 export function buildCreateSolLinkIx(params: {
   maker: PublicKey;
   claimPubkey: PublicKey;
@@ -314,6 +324,7 @@ export function buildClaimSplLinkIx(params: {
   recipient: PublicKey;
   mint?: PublicKey;
   pin: string | null;
+  relayerFee?: bigint | null;
 }): TransactionInstruction {
   const mint = params.mint || DEVNET_USDC_MINT;
   const [hushLink] = deriveHushLinkPda(params.claimAuthority);
@@ -321,8 +332,21 @@ export function buildClaimSplLinkIx(params: {
   const recipientAta = getAssociatedTokenAddressSync(mint, params.recipient, true);
   const treasuryAta = getAssociatedTokenAddressSync(mint, TREASURY_PUBKEY, true);
 
+  const hasRelayerFee =
+    params.relayerFee !== null &&
+    params.relayerFee !== undefined &&
+    params.relayerFee > BigInt(0);
+
+  const relayerAta = hasRelayerFee
+    ? getAssociatedTokenAddressSync(mint, params.feePayer, true)
+    : PROGRAM_ID;
+
   const disc = getDiscriminator("claim_spl_link");
-  const data = Buffer.concat([disc, encodeOptionString(params.pin)]);
+  const data = Buffer.concat([
+    disc,
+    encodeOptionString(params.pin),
+    encodeOptionU64(params.relayerFee),
+  ]);
 
   return new TransactionInstruction({
     programId: PROGRAM_ID,
@@ -337,6 +361,7 @@ export function buildClaimSplLinkIx(params: {
       { pubkey: vaultAta, isSigner: false, isWritable: true },
       { pubkey: recipientAta, isSigner: false, isWritable: true },
       { pubkey: treasuryAta, isSigner: false, isWritable: true },
+      { pubkey: relayerAta, isSigner: false, isWritable: hasRelayerFee },
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },

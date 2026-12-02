@@ -50,7 +50,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <span className="w-2 h-2 rounded-full bg-[#00C076] shrink-0" />
                 <span>
                   Solana Devnet Preview • Escrow Program{" "}
-                  <strong className="font-mono-tabular font-semibold text-[#17231C]">TwFG...PDak</strong> • Open-Source SDK (MIT) • Open-Source SDK (MIT)
+                  <strong className="font-mono-tabular font-semibold text-[#17231C]">TwFG...PDak</strong> • <a href="https://github.com/jkt11/hush-links" target="_blank" rel="noreferrer" className="underline hover:text-zinc-300">Open-Source SDK (MIT)</a> • Open-Source SDK (MIT)
                   {" "}• Open-Source SDK (MIT)
                 </span>
               </div>

@@ -12,3 +12,4 @@ contracts/.anchor/
 contracts/node_modules/
 **/*.so
 **/test-ledger/
+tsconfig.tsbuildinfo

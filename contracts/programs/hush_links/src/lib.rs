@@ -96,7 +96,6 @@ pub mod hush_links {
             ctx.accounts.caller.key() == link.maker || now > link.expires_at,
             HushError::UnauthorizedCancel
         );
-        // Anchor's `close = maker` returns full escrowed lamports + PDA rent to `maker`.
         Ok(())
     }
 
@@ -137,7 +136,11 @@ pub mod hush_links {
         Ok(())
     }
 
-    pub fn claim_spl_link(ctx: Context<ClaimSplLink>, pin: Option<String>) -> Result<()> {
+    pub fn claim_spl_link(
+        ctx: Context<ClaimSplLink>,
+        pin: Option<String>,
+        relayer_fee: Option<u64>,
+    ) -> Result<()> {
         let link = &ctx.accounts.hush_link;
         let now = Clock::get()?.unix_timestamp;
         require!(now <= link.expires_at, HushError::LinkExpired);
@@ -148,10 +151,25 @@ pub mod hush_links {
 
         verify_pin(&link.claim_pubkey, link.pin_hash, pin)?;
 
-        let fee = calculate_fee(link.amount, MIN_SPL_FEE)?;
+        let requested_relayer_fee = relayer_fee.unwrap_or(0);
+        if requested_relayer_fee > 0 {
+            require!(
+                ctx.accounts.fee_payer.key() != ctx.accounts.recipient.key(),
+                HushError::InvalidRelayerFee
+            );
+            require!(
+                requested_relayer_fee <= MIN_SPL_FEE,
+                HushError::RelayerFeeTooHigh
+            );
+        }
+
+        let protocol_fee = calculate_fee(link.amount, MIN_SPL_FEE)?;
+        let total_deduction = protocol_fee
+            .checked_add(requested_relayer_fee)
+            .ok_or(HushError::MathOverflow)?;
         let net_payout = link
             .amount
-            .checked_sub(fee)
+            .checked_sub(total_deduction)
             .ok_or(HushError::MathOverflow)?;
 
         let claim_key = link.claim_pubkey;
@@ -169,9 +187,36 @@ pub mod hush_links {
                 },
                 signer_seeds,
             ),
-            fee,
+            protocol_fee,
             ctx.accounts.mint.decimals,
         )?;
+
+        if requested_relayer_fee > 0 {
+            let relayer_ata_info = ctx
+                .accounts
+                .relayer_ata
+                .as_ref()
+                .ok_or(HushError::MissingRelayerAta)?;
+            require!(
+                *relayer_ata_info.owner == ctx.accounts.token_program.key(),
+                HushError::InvalidRelayerAta
+            );
+
+            transfer_checked(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    TransferChecked {
+                        from: ctx.accounts.vault_ata.to_account_info(),
+                        mint: ctx.accounts.mint.to_account_info(),
+                        to: relayer_ata_info.to_account_info(),
+                        authority: ctx.accounts.hush_link.to_account_info(),
+                    },
+                    signer_seeds,
+                ),
+                requested_relayer_fee,
+                ctx.accounts.mint.decimals,
+            )?;
+        }
 
         transfer_checked(
             CpiContext::new_with_signer(
@@ -188,8 +233,6 @@ pub mod hush_links {
             ctx.accounts.mint.decimals,
         )?;
 
-        // Route vault ATA rent back to fee_payer to reimburse fresh recipient ATA creation,
-        // or back to maker if maker funded it. Here fee_payer recovers ATA initialization cost.
         close_account(CpiContext::new_with_signer(
             ctx.accounts.token_program.to_account_info(),
             CloseAccount {
@@ -417,6 +460,10 @@ pub struct ClaimSplLink<'info> {
         associated_token::token_program = token_program
     )]
     pub treasury_ata: InterfaceAccount<'info, TokenAccount>,
+    /// Optional relayer token account when `relayer_fee` is non-zero
+    #[account(mut)]
+    /// CHECK: Validated in handler when `relayer_fee > 0`
+    pub relayer_ata: Option<UncheckedAccount<'info>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
@@ -474,6 +521,14 @@ pub enum HushError {
     InvalidAssetType,
     #[msg("Mint does not match the escrowed token")]
     InvalidMint,
+    #[msg("Relayer fee cannot be claimed when fee_payer equals recipient")]
+    InvalidRelayerFee,
+    #[msg("Requested relayer fee exceeds maximum allowed cap")]
+    RelayerFeeTooHigh,
+    #[msg("Relayer token account is required for non-zero relayer fee")]
+    MissingRelayerAta,
+    #[msg("Relayer token account owner is invalid")]
+    InvalidRelayerAta,
     #[msg("Arithmetic overflow or underflow")]
     MathOverflow,
 }

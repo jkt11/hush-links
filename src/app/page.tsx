@@ -4,7 +4,7 @@ import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
-import { Transaction } from "@solana/web3.js";
+import { Transaction, VersionedTransaction } from "@solana/web3.js";
 import QRCode from "react-qr-code";
 import {
   ArrowRight, AtSign, Building2, Check, Copy, CreditCard, ExternalLink,
@@ -34,13 +34,14 @@ const EXPIRY_OPTIONS = [
 export default function HomePage() {
   const router = useRouter();
   const { connection } = useConnection();
-  const { publicKey, sendTransaction, connected } = useWallet();
+  const { publicKey, wallet, sendTransaction, signTransaction, connected } = useWallet();
   const [asset, setAsset] = useState<AssetKind>("SOL");
   const [amountInput, setAmountInput] = useState("0.1");
   const [expirySeconds, setExpirySeconds] = useState(604800);
   const [usePin, setUsePin] = useState(false);
   const [pin, setPin] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitStage, setSubmitStage] = useState("Locking Escrow...");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"url" | "code" | null>(null);
   const [redeemInput, setRedeemInput] = useState("");
@@ -61,6 +62,7 @@ export default function HomePage() {
     if (usePin && !/^\d{4}$/.test(pin)) return setError("Release PIN must be 4 digits.");
 
     setSubmitting(true);
+    setSubmitStage("Preparing Escrow...");
     try {
       const { secretBase58, claimKeypair, linkPda } = generateLinkSecret();
       const expiresAt = Math.floor(Date.now() / 1000) + expirySeconds;
@@ -71,8 +73,61 @@ export default function HomePage() {
 
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer: publicKey, blockhash, lastValidBlockHeight }).add(ix);
-      const signature = await sendTransaction(tx, connection);
-      await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+      setSubmitStage("Simulating Escrow...");
+      const sim = await connection.simulateTransaction(tx);
+      if (sim.value.err) {
+        const logTail = (sim.value.logs || []).slice(-3).join(" | ");
+        throw new Error(
+          "Escrow simulation failed (" +
+            JSON.stringify(sim.value.err) +
+            ")" +
+            (logTail ? ": " + logTail : "")
+        );
+      }
+      let signature: string;
+      if (signTransaction) {
+        setSubmitStage("Sign in Wallet...");
+        const signed = await Promise.race([
+          signTransaction(tx),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Mobile browser wallet bridge timed out. Open hushsend.site inside Phantom or Solflare's built-in browser to sign directly.")),
+              30_000
+            )
+          ),
+        ]);
+        setSubmitStage("Broadcasting to Devnet...");
+        signature = await connection.sendRawTransaction(signed.serialize(), {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+        });
+      } else {
+        setSubmitStage("Approve in Wallet...");
+        signature = await sendTransaction(tx, connection, { skipPreflight: false });
+      }
+
+            setSubmitStage("Confirming on Solana...");
+      const deadline = Date.now() + 18_000;
+      while (Date.now() < deadline) {
+        try {
+          const { value } = await Promise.race([
+            connection.getSignatureStatuses([signature]),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("rpc-timeout")), 4000)),
+          ]);
+          const status = value[0];
+          if (status?.err) {
+            throw new Error("Transaction failed on-chain: " + JSON.stringify(status.err));
+          }
+          if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
+            break;
+          }
+        } catch (pollErr: unknown) {
+          if (pollErr instanceof Error && pollErr.message.startsWith("Transaction failed")) {
+            throw pollErr;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
 
       const origin = typeof window !== "undefined" ? window.location.origin : "https://hushsend.site";
       setCreatedLink({
@@ -84,7 +139,14 @@ export default function HomePage() {
         hasPin: usePin,
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create Hush Link.");
+      const anyErr = err as { name?: string; message?: string; error?: { message?: string } };
+      const rawMsg = anyErr?.error?.message || anyErr?.message || String(err);
+      const label = anyErr?.name && anyErr.name !== "Error" ? `[${anyErr.name}] ` : "";
+      setError(
+        rawMsg.includes("InvalidAccountForFee")
+          ? "Wallet has 0 Devnet SOL to pay transaction and escrow rent fees."
+          : label + (rawMsg || "Failed to create Hush Link.")
+      );
     } finally {
       setSubmitting(false);
     }
@@ -229,7 +291,7 @@ export default function HomePage() {
                   <button type="submit" disabled={submitting || !connected}
                     className="w-full py-3.5 sm:py-4 rounded-full bg-[#00C076] hover:bg-[#16C784] disabled:opacity-45 text-[#FFFFFF] font-bold text-[14px] sm:text-[15px] flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(0,192,118,0.5)] transition-all cursor-pointer">
                     <Link2 className="w-4 h-4 shrink-0" />
-                    <span>{submitting ? "Locking Escrow..." : connected ? `Create ${asset} Hush Link` : "Connect Wallet Above"}</span>
+                    <span>{submitting ? submitStage : connected ? `Create ${asset} Hush Link` : "Connect Wallet Above"}</span>
                     {!submitting && connected && <ArrowRight className="w-4 h-4 shrink-0" />}
                   </button>
                 </form>

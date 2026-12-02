@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "@solana-mobile/wallet-adapter-mobile": "^3.0.1",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",
