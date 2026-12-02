@@ -47,7 +47,53 @@ const ix = buildCreateSolLinkIx({
 });
 
 // Sign & send `tx.add(ix)` with sender wallet, then share:
-const shareUrl = `https://hushsend.site/c/${linkPda.toBase58()}#${secretBase58}`;
+const shareUrl = `[https://hushsend.site/c/](https://hushsend.site/c/)${linkPda.toBase58()}#${secretBase58}`;
+```
+
+### Gasless Claim Example (`POST /api/claim`)
+
+```ts
+import { Connection, PublicKey, Transaction } from "@solana/web3.js";
+import {
+  keypairFromFragmentSecret,
+  fetchHushLink,
+  buildClaimSolLinkIx,
+} from "./src/lib/hush-links";
+
+const connection = new Connection("[https://api.devnet.solana.com](https://api.devnet.solana.com)", "confirmed");
+const claimKeypair = keypairFromFragmentSecret(secretBase58)!;
+const link = (await fetchHushLink(connection, linkPda))!;
+
+// 1. Fetch the gasless relayer feePayer
+const { feePayer } = await fetch("[https://hushsend.site/api/claim](https://hushsend.site/api/claim)").then((r) => r.json());
+const relayerPubkey = new PublicKey(feePayer);
+
+// 2. Build & partial-sign with the ephemeral claim authority
+const claimIx = buildClaimSolLinkIx({
+  feePayer: relayerPubkey,
+  claimAuthority: claimKeypair.publicKey,
+  maker: link.maker,
+  recipient: recipientPublicKey,
+  pin: "4829", // or null if no PIN was set
+});
+
+const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+const claimTx = new Transaction({
+  feePayer: relayerPubkey,
+  blockhash,
+  lastValidBlockHeight,
+}).add(claimIx);
+
+claimTx.partialSign(claimKeypair);
+
+// 3. Submit to HushSend relayer (0 SOL required in recipient wallet)
+const { signature } = await fetch("[https://hushsend.site/api/claim](https://hushsend.site/api/claim)", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    transaction: claimTx.serialize({ requireAllSignatures: false }).toString("base64"),
+  }),
+}).then((r) => r.json());
 ```
 
 ## Build & Test
