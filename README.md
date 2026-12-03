@@ -30,3 +30,70 @@ Solana escrow program, gasless claim relayer, and TypeScript SDK for sending SOL
 
     cd contracts && npm install && anchor build && anchor test --provider.cluster localnet --skip-build
     cd ~/apps/veil && npm install && npm run build && npm run start
+
+## TypeScript SDK Examples (`src/lib/hush-links.ts`)
+
+### Create a Two-Channel Link
+
+    import { Connection, Transaction } from "@solana/web3.js";
+    import {
+      generateTwoChannelSecrets,
+      deriveTwoChannelKeypair,
+      encodeTwoChannelFragment,
+      buildCreateSolLinkIx,
+      parseAssetAmount,
+    } from "./src/lib/hush-links";
+
+    const connection = new Connection("https://api.devnet.solana.com", "confirmed");
+    const { secretA, secretB } = generateTwoChannelSecrets();
+    const derived = await deriveTwoChannelKeypair(secretA, secretB);
+    if (!derived) throw new Error("Failed to derive claim keypair");
+
+    const ix = buildCreateSolLinkIx({
+      maker: senderPublicKey,
+      claimPubkey: derived.claimKeypair.publicKey,
+      amount: parseAssetAmount("0.1", "SOL"),
+      expiresAt: Math.floor(Date.now() / 1000) + 7 * 86400,
+      pinHash: null,
+    });
+
+    // Sign & send `tx.add(ix)` with sender wallet, then share separately:
+    const shareUrl = `https://hushsend.site/c/${derived.linkPda.toBase58()}#${encodeTwoChannelFragment(secretA)}`;
+    // Send `secretB` over a second channel
+
+### Claim Gaslessly via `/api/claim`
+
+    import { Connection, PublicKey, Transaction } from "@solana/web3.js";
+    import {
+      deriveTwoChannelKeypair,
+      fetchHushLink,
+      buildClaimSolLinkIx,
+    } from "./src/lib/hush-links";
+
+    const connection = new Connection("https://api.devnet.solana.com", "confirmed");
+    const derived = await deriveTwoChannelKeypair(secretA, secretB);
+    if (!derived) throw new Error("Invalid secrets");
+
+    const link = await fetchHushLink(connection, derived.linkPda);
+    if (!link) throw new Error("Link already claimed or expired");
+
+    const { feePayer } = await fetch("https://hushsend.site/api/claim").then((r) => r.json());
+    const relayerPubkey = new PublicKey(feePayer);
+
+    const claimIx = buildClaimSolLinkIx({
+      feePayer: relayerPubkey,
+      claimAuthority: derived.claimKeypair.publicKey,
+      maker: link.maker,
+      recipient: recipientPublicKey,
+      pin: null,
+    });
+
+    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+    const tx = new Transaction({ feePayer: relayerPubkey, blockhash, lastValidBlockHeight }).add(claimIx);
+    tx.partialSign(derived.claimKeypair);
+
+    const { signature } = await fetch("https://hushsend.site/api/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transaction: tx.serialize({ requireAllSignatures: false }).toString("base64") }),
+    }).then((r) => r.json());
