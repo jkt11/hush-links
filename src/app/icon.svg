@@ -1,46 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#121211" />
-  <circle cx="32" cy="32" r="28" stroke="#D6C39C" stroke-opacity="0.45" stroke-width="1.5" />
-
-  <!-- Shield Outer (Champagne Gold) -->
+  <rect width="64" height="64" rx="16" fill="#FFFFFF" />
   <path
-    d="M32 12L48 18.5V31.5C48 41.8 41.2 49.4 32 53C22.8 49.4 16 41.8 16 31.5V18.5L32 12Z"
-    stroke="#D6C39C"
-    stroke-width="2.75"
-    stroke-linejoin="round"
+    d="M36.5 24.5C35.2 21.8 32.4 20 29.2 20H21C14.3726 20 9 25.3726 9 32C9 38.6274 14.3726 44 21 44H29.5"
+    stroke="#17231C"
+    stroke-width="6.5"
+    stroke-linecap="butt"
   />
-  <!-- Shield Mid (Sage Green) -->
+  <circle cx="35.2" cy="41.5" r="3.8" fill="#00C076" />
   <path
-    d="M32 16.5L43.5 21.2V31.2C43.5 39.1 38.4 45 32 48C25.6 45 20.5 39.1 20.5 31.2V21.2L32 16.5Z"
-    stroke="#7FA389"
-    stroke-width="2.25"
-    stroke-linejoin="round"
+    d="M25.5 32H45.5"
+    stroke="#00C076"
+    stroke-width="6.5"
+    stroke-linecap="round"
   />
-  <!-- Shield Inner (Warm Ivory) -->
   <path
-    d="M32 21L39 24V31C39 36.4 35.8 40.6 32 43C28.2 40.6 25 36.4 25 31V24L32 21Z"
-    stroke="#F4F2EC"
-    stroke-width="1.75"
-    stroke-linejoin="round"
+    d="M42.5 19.5L56 32L42.5 44.5V19.5Z"
+    fill="#00C076"
   />
-
-  <!-- Diagonal Capsule Link -->
-  <g transform="rotate(-42 32 32)">
-    <rect
-      x="11"
-      y="24.5"
-      width="42"
-      height="15"
-      rx="7.5"
-      fill="#121211"
-      stroke="#D6C39C"
-      stroke-width="3"
-    />
-    <path
-      d="M19 32H29.5M34.5 32H45"
-      stroke="#7FA389"
-      stroke-width="2.25"
-      stroke-linecap="round"
-    />
-  </g>
 </svg>

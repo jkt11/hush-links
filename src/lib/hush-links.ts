@@ -29,6 +29,7 @@ export const RPC_URL =
   process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "https://api.devnet.solana.com";
 
 export type AssetKind = "SOL" | "USDC";
+export type LinkSecurityMode = "standard" | "two_channel";
 
 export interface DecodedHushLink {
   pda: PublicKey;
@@ -43,6 +44,121 @@ export interface DecodedHushLink {
 }
 
 const INSTANT_WALLET_STORAGE_KEY = "hushsend_instant_wallet_v1";
+const TWO_CHANNEL_PREFIX = "2c.";
+const TWO_CHANNEL_SALT = new TextEncoder().encode("hush-links:v1:two-channel-salt");
+const TWO_CHANNEL_INFO = new TextEncoder().encode("hush-links:v1:two-channel-ed25519");
+
+export function zeroBytes(bytes: Uint8Array | null | undefined): void {
+  if (!bytes) return;
+  bytes.fill(0);
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(str: string): Uint8Array | null {
+  const clean = str.trim().replace(/-/g, "+").replace(/_/g, "/");
+  if (!clean || clean.length % 4 === 1) return null;
+  const padded = clean.padEnd(clean.length + ((4 - (clean.length % 4)) % 4), "=");
+  try {
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function generateTwoChannelSecrets(): {
+  secretA: string;
+  secretB: string;
+} {
+  const bufA = new Uint8Array(16);
+  const bufB = new Uint8Array(16);
+  crypto.getRandomValues(bufA);
+  crypto.getRandomValues(bufB);
+  const out = {
+    secretA: toBase64Url(bufA),
+    secretB: toBase64Url(bufB),
+  };
+  zeroBytes(bufA);
+  zeroBytes(bufB);
+  return out;
+}
+
+export function encodeTwoChannelFragment(secretA: string): string {
+  return `${TWO_CHANNEL_PREFIX}${secretA.trim()}`;
+}
+
+export function parseTwoChannelFragment(fragment: string): {
+  isTwoChannel: boolean;
+  secretA: string;
+} {
+  const clean = fragment.replace(/^#/, "").trim();
+  if (clean.startsWith(TWO_CHANNEL_PREFIX)) {
+    return {
+      isTwoChannel: true,
+      secretA: clean.slice(TWO_CHANNEL_PREFIX.length).trim(),
+    };
+  }
+  return { isTwoChannel: false, secretA: clean };
+}
+
+export async function deriveTwoChannelKeypair(
+  secretA: string,
+  secretB: string
+): Promise<{ claimKeypair: Keypair; linkPda: PublicKey } | null> {
+  const bytesA = fromBase64Url(secretA);
+  const bytesB = fromBase64Url(secretB);
+  if (!bytesA || bytesA.length < 16 || !bytesB || bytesB.length < 16) {
+    zeroBytes(bytesA);
+    zeroBytes(bytesB);
+    return null;
+  }
+
+  const ikm = new Uint8Array(bytesA.length + bytesB.length);
+  ikm.set(bytesA, 0);
+  ikm.set(bytesB, bytesA.length);
+
+  try {
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      ikm,
+      "HKDF",
+      false,
+      ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: TWO_CHANNEL_SALT,
+        info: TWO_CHANNEL_INFO,
+      },
+      baseKey,
+      256
+    );
+    const seed = new Uint8Array(derivedBits);
+    const claimKeypair = Keypair.fromSeed(seed);
+    const [linkPda] = deriveHushLinkPda(claimKeypair.publicKey);
+    zeroBytes(seed);
+    return { claimKeypair, linkPda };
+  } catch {
+    return null;
+  } finally {
+    zeroBytes(bytesA);
+    zeroBytes(bytesB);
+    zeroBytes(ikm);
+  }
+}
 
 function getDiscriminator(ixName: string): Buffer {
   const entry = (idl as { instructions: Array<{ name: string; discriminator: number[] }> }).instructions.find(
@@ -63,8 +179,10 @@ export function generateLinkSecret(): {
   crypto.getRandomValues(seed);
   const claimKeypair = Keypair.fromSeed(seed);
   const [linkPda] = deriveHushLinkPda(claimKeypair.publicKey);
+  const secretBase58 = bs58.encode(seed);
+  zeroBytes(seed);
   return {
-    secretBase58: bs58.encode(seed),
+    secretBase58,
     claimKeypair,
     linkPda,
   };
@@ -73,8 +191,17 @@ export function generateLinkSecret(): {
 export function keypairFromFragmentSecret(secretBase58: string): Keypair | null {
   try {
     const raw = bs58.decode(secretBase58.trim());
-    if (raw.length === 32) return Keypair.fromSeed(raw);
-    if (raw.length === 64) return Keypair.fromSecretKey(raw);
+    if (raw.length === 32) {
+      const kp = Keypair.fromSeed(raw);
+      zeroBytes(raw);
+      return kp;
+    }
+    if (raw.length === 64) {
+      const kp = Keypair.fromSecretKey(raw);
+      zeroBytes(raw);
+      return kp;
+    }
+    zeroBytes(raw);
     return null;
   } catch {
     return null;
@@ -97,6 +224,7 @@ export async function computeSaltedPinHash(
   combined.set(claimPubkey.toBytes(), 0);
   combined.set(pinBytes, 32);
   const digest = await crypto.subtle.digest("SHA-256", combined);
+  zeroBytes(combined);
   return new Uint8Array(digest);
 }
 
@@ -104,7 +232,7 @@ export function calculateProtocolFee(amount: bigint, asset: AssetKind): {
   fee: bigint;
   net: bigint;
 } {
-  const minFee = BigInt(50_000); // 0.00005 SOL or $0.05 USDC
+  const minFee = BigInt(50_000);
   const bpsFee = (amount * BigInt(30)) / BigInt(10_000);
   const fee = bpsFee > minFee ? bpsFee : minFee;
   const net = amount > fee ? amount - fee : BigInt(0);
@@ -140,7 +268,7 @@ export async function fetchHushLink(
   }
 
   const data = info.data;
-  let offset = 8; // skip 8-byte Anchor account discriminator
+  let offset = 8;
 
   const maker = new PublicKey(data.subarray(offset, offset + 32));
   offset += 32;
@@ -391,6 +519,7 @@ export function getOrCreateInstantWallet(): {
     try {
       const secret = bs58.decode(existing);
       const kp = Keypair.fromSecretKey(secret);
+      zeroBytes(secret);
       return {
         keypair: kp,
         publicKeyBase58: kp.publicKey.toBase58(),
@@ -418,7 +547,10 @@ export function getSavedInstantWallet(): Keypair | null {
   const existing = window.localStorage.getItem(INSTANT_WALLET_STORAGE_KEY);
   if (!existing) return null;
   try {
-    return Keypair.fromSecretKey(bs58.decode(existing));
+    const secret = bs58.decode(existing);
+    const kp = Keypair.fromSecretKey(secret);
+    zeroBytes(secret);
+    return kp;
   } catch {
     return null;
   }

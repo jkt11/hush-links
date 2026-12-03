@@ -15,8 +15,9 @@ import {
 } from "lucide-react";
 import {
   DEVNET_USDC_MINT, DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx,
-  calculateProtocolFee, fetchHushLink, formatAssetAmount, getOrCreateInstantWallet,
-  keypairFromFragmentSecret, parseAssetAmount,
+  calculateProtocolFee, deriveTwoChannelKeypair, fetchHushLink, formatAssetAmount,
+  getOrCreateInstantWallet, keypairFromFragmentSecret, parseAssetAmount,
+  parseTwoChannelFragment,
 } from "@/lib/hush-links";
 import { isValidSolanaAddress } from "@/lib/solana";
 
@@ -27,6 +28,8 @@ export default function ClaimPage() {
   const [linkData, setLinkData] = useState<DecodedHushLink | null>(null);
   const [loading, setLoading] = useState(true);
   const [secretStr, setSecretStr] = useState("");
+  const [isTwoChannel, setIsTwoChannel] = useState(false);
+  const [secretB, setSecretB] = useState("");
   const [avenue, setAvenue] = useState<Avenue>("instant");
   const [customAddress, setCustomAddress] = useState("");
   const [exchangeName, setExchangeName] = useState("Binance");
@@ -74,7 +77,11 @@ export default function ClaimPage() {
   }, [connection]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") setSecretStr(window.location.hash.replace(/^#/, "").trim());
+    if (typeof window !== "undefined") {
+      const parsed = parseTwoChannelFragment(window.location.hash);
+      setIsTwoChannel(parsed.isTwoChannel);
+      setSecretStr(parsed.secretA);
+    }
     async function load() {
       try {
         const pda = new PublicKey(params.id);
@@ -100,10 +107,23 @@ export default function ClaimPage() {
     setError(null);
     if (!linkData || avenue === "fiat") return;
 
-    const claimKp = keypairFromFragmentSecret(secretStr);
-    if (!claimKp || !claimKp.publicKey.equals(linkData.claimPubkey)) {
-      return setError("Invalid or missing secret key in URL #fragment.");
+    let claimKp: Keypair | null = null;
+    if (isTwoChannel) {
+      if (!secretB.trim()) {
+        return setError("Enter the second-channel unlock code to reconstruct the claim key.");
+      }
+      const derived = await deriveTwoChannelKeypair(secretStr, secretB);
+      if (!derived || !derived.claimKeypair.publicKey.equals(linkData.claimPubkey)) {
+        return setError("Invalid link fragment or second-channel unlock code.");
+      }
+      claimKp = derived.claimKeypair;
+    } else {
+      claimKp = keypairFromFragmentSecret(secretStr);
+      if (!claimKp || !claimKp.publicKey.equals(linkData.claimPubkey)) {
+        return setError("Invalid or missing secret key in URL #fragment.");
+      }
     }
+
     if (linkData.hasPin && !/^\d{4}$/.test(pin)) {
       return setError("Enter the 4-digit release PIN provided by the sender.");
     }
@@ -134,6 +154,9 @@ export default function ClaimPage() {
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer, blockhash, lastValidBlockHeight }).add(ix);
       tx.partialSign(claimKp);
+      if (isTwoChannel) {
+        setSecretB("");
+      }
 
       const serialized = tx.serialize({ requireAllSignatures: false }).toString("base64");
       const res = await fetch("/api/claim", {
@@ -277,10 +300,28 @@ export default function ClaimPage() {
       {!claimedResult && linkData ? (
         <form onSubmit={handleClaim} className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 sm:p-8 space-y-6 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.08)]">
           <div className="text-center space-y-1.5 pb-5 border-b border-[#E2EBE6]">
-            <span className="inline-flex px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] text-xs font-bold">Gasless Hush Link Escrow</span>
+            <span className="inline-flex px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] text-xs font-bold">
+              {isTwoChannel ? "Two-Channel Protected Escrow" : "Gasless Hush Link Escrow"}
+            </span>
             <h1 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[#17231C]">{netDisplay}</h1>
             <p className="text-[13px] text-[#5C6661]">Zero wallet connection • Network gas sponsored by hushsend.</p>
           </div>
+
+          {isTwoChannel && (
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-bold text-[#17231C] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#00C076]" /> Enter Second-Channel Unlock Code
+              </label>
+              <input
+                type="text"
+                autoComplete="off"
+                value={secretB}
+                onChange={(e) => setSecretB(e.target.value.trim())}
+                placeholder="Paste 22-character unlock code sent separately"
+                className="w-full bg-[#F4FAF6] border border-[#00C076] rounded-2xl px-4 py-2.5 font-mono-tabular text-[13px] text-[#17231C] outline-none"
+              />
+            </div>
+          )}
 
           {linkData.hasPin && (
             <div className="space-y-1.5">

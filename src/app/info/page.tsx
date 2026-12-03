@@ -10,12 +10,12 @@ const PILLARS = [
   {
     icon: KeyRound,
     title: "2. Private Link Keys That Stay in Your Browser",
-    body: "The secret key required to unlock a Hush Link lives strictly in the link fragment after the # symbol. Web browsers never send that part of a link to our servers, meaning only the people you share the link with can claim it.",
+    body: "The secret key required to unlock a Hush Link lives strictly in the link fragment after the # symbol. Web browsers never send that part of a link to our servers, meaning only recipients with the fragment key can sign a claim.",
   },
   {
     icon: Lock,
-    title: "3. Optional 4-Digit PIN & Gasless Delivery",
-    body: "Add an optional 4-digit PIN for extra protection when sharing links over chat or email. Even if someone intercepts the link, the vault stays locked without your PIN, and when claimed, HushSend covers the network gas so your recipient never needs SOL.",
+    title: "3. Two-Channel Split Keys & Gasless Delivery",
+    body: "For higher-value transfers, choose Two-Channel mode: Secret A stays in the URL fragment while Secret B (a 128-bit unlock code) is shared over a separate channel and combined client-side via HKDF-SHA256 to derive the Ed25519 claim signer. When claimed, HushSend sponsors network gas so recipients need 0 SOL.",
   },
   {
     icon: RotateCcw,
