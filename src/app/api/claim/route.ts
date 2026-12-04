@@ -15,6 +15,7 @@ import { checkRateLimit } from "@/lib/solana";
 
 const RPC_URL =
   process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "https://api.devnet.solana.com";
+const CLUSTER = process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet";
 const PROGRAM_ID = new PublicKey(
   process.env.NEXT_PUBLIC_HUSH_PROGRAM_ID ||
     "TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak"
@@ -28,8 +29,8 @@ const MAX_PRIORITY_MICRO_LAMPORTS = 50_000;
 const RELAYER_SPL_FEE = BigInt(process.env.RELAYER_SPL_FEE || "0");
 const ALLOWED_SPL_MINTS = new Set([
   DEVNET_USDC_MINT.toBase58(),
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // Mainnet USDC
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // Mainnet USDT
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
 ]);
 
 let cachedRelayer: Keypair | null = null;
@@ -73,7 +74,6 @@ function parseOptionStringLength(data: Buffer, offset: number): number | null {
 }
 
 function decodeRelayerFeeArg(data: Buffer): bigint | null {
-  // Layout after 8-byte discriminator: pin: Option<String>, relayer_fee: Option<u64>
   const afterPin = parseOptionStringLength(data, 8);
   if (afterPin === null || afterPin >= data.length) return null;
   const tag = data[afterPin];
@@ -92,7 +92,7 @@ export async function GET() {
     return NextResponse.json({
       feePayer: relayer.publicKey.toBase58(),
       programId: PROGRAM_ID.toBase58(),
-      cluster: process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet",
+      cluster: CLUSTER,
       relayerSplFee: RELAYER_SPL_FEE.toString(),
     });
   } catch (err) {
@@ -144,9 +144,9 @@ export async function POST(req: NextRequest) {
         const cbType = ComputeBudgetInstruction.decodeInstructionType(ix);
         if (cbType === "SetComputeUnitLimit") {
           const { units } = ComputeBudgetInstruction.decodeSetComputeUnitLimit(ix);
-          if (units > MAX_COMPUTE_UNITS) {
+          if (units <= 0 || units > MAX_COMPUTE_UNITS) {
             return NextResponse.json(
-              { error: "Compute unit limit exceeds relayer cap" },
+              { error: "Compute unit limit outside allowed relayer bounds" },
               { status: 400 }
             );
           }
@@ -232,9 +232,9 @@ export async function POST(req: NextRequest) {
             relayer.publicKey,
             true
           );
-          if (!relayerAtaMeta.pubkey.equals(expectedAta)) {
+          if (!relayerAtaMeta.pubkey.equals(expectedAta) || !relayerAtaMeta.isWritable) {
             return NextResponse.json(
-              { error: "Invalid relayer token account address" },
+              { error: "Invalid relayer token account configuration" },
               { status: 400 }
             );
           }
@@ -265,12 +265,6 @@ export async function POST(req: NextRequest) {
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
       const logs = sim.value.logs?.join(" | ") || "";
-      if (logs.includes("InvalidPin")) {
-        return NextResponse.json(
-          { error: "Incorrect 4-digit release PIN." },
-          { status: 400 }
-        );
-      }
       if (logs.includes("LinkExpired")) {
         return NextResponse.json(
           { error: "This Hush Link has expired." },
@@ -291,9 +285,10 @@ export async function POST(req: NextRequest) {
 
     await connection.confirmTransaction(signature, "confirmed");
 
+    const clusterQuery = CLUSTER === "mainnet-beta" ? "" : `?cluster=${CLUSTER}`;
     return NextResponse.json({
       signature,
-      explorerUrl: `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+      explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterQuery}`,
     });
   } catch (err: unknown) {
     const message =

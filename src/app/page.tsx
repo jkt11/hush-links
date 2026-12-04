@@ -17,6 +17,7 @@ import {
   generateTwoChannelSecrets, keypairFromFragmentSecret, parseAssetAmount,
   parseTwoChannelFragment,
 } from "@/lib/hush-links";
+import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
 
 const RECEIVER_CHANNELS = [
   { icon: Smartphone, label: "Instant Browser Wallet", tag: "Live" },
@@ -63,7 +64,7 @@ export default function HomePage() {
   async function handleCreateLink(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!connected || !publicKey) return setError("Connect a devnet wallet in the card first.");
+    if (!connected || !publicKey) return setError(`Connect a ${getClusterLabel()} wallet in the card first.`);
     if (parsedAmount < minAmount) return setError(asset === "SOL" ? "Minimum 0.01 SOL" : "Minimum 1.00 USDC");
 
     setSubmitting(true);
@@ -101,14 +102,12 @@ export default function HomePage() {
             claimPubkey,
             amount: parsedAmount,
             expiresAt,
-            pinHash: null,
           })
         : buildCreateSplLinkIx({
             maker: publicKey,
             claimPubkey,
             amount: parsedAmount,
             expiresAt,
-            pinHash: null,
           });
 
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
@@ -397,7 +396,7 @@ export default function HomePage() {
                     <Sparkles className="w-4 h-4" /> Funded • {createdLink.amountDisplay}
                   </span>
                   <a
-                    href={`https://explorer.solana.com/tx/${createdLink.signature}?cluster=devnet`}
+                    href={getExplorerTxUrl(createdLink.signature)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-[#5C6661] hover:text-[#00C076] font-semibold flex items-center gap-1"

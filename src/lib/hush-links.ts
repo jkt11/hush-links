@@ -1,8 +1,26 @@
+export function getClusterLabel(): string {
+  const raw = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "mainnet-beta").toLowerCase();
+  return raw.includes("devnet") ? "devnet" : "mainnet-beta";
+}
+
+export function getExplorerTxUrl(signature: string): string {
+  const cluster = getClusterLabel();
+  const suffix = cluster === "mainnet-beta" ? "" : `?cluster=${cluster}`;
+  return `https://explorer.solana.com/tx/${signature}${suffix}`;
+}
+
+export function getExplorerAddressUrl(address: string): string {
+  const cluster = getClusterLabel();
+  const suffix = cluster === "mainnet-beta" ? "" : `?cluster=${cluster}`;
+  return `https://explorer.solana.com/address/${address}${suffix}`;
+}
+
 import {
   Connection,
   Keypair,
   PublicKey,
   SystemProgram,
+  Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
@@ -39,8 +57,33 @@ export interface DecodedHushLink {
   asset: AssetKind;
   amount: bigint;
   expiresAt: number;
-  hasPin: boolean;
   bump: number;
+}
+
+export interface LinkSigner {
+  publicKey: PublicKey;
+  signTransaction?: <T extends Transaction>(tx: T) => Promise<T>;
+  sendTransaction?: (tx: Transaction, connection: Connection) => Promise<string>;
+}
+
+export interface CreateHushLinkInput {
+  connection?: Connection;
+  signer: LinkSigner;
+  asset: AssetKind;
+  amount: string | bigint;
+  ttlSeconds?: number;
+  mode?: LinkSecurityMode;
+  mint?: PublicKey;
+  baseUrl?: string;
+}
+
+export interface CreateHushLinkResult {
+  claimUrl: string;
+  linkPda: string;
+  signature: string;
+  mode: LinkSecurityMode;
+  secretB?: string;
+  expiresAt: number;
 }
 
 const INSTANT_WALLET_STORAGE_KEY = "hushsend_instant_wallet_v1";
@@ -215,20 +258,7 @@ export function deriveHushLinkPda(claimPubkey: PublicKey): [PublicKey, number] {
   );
 }
 
-export async function computeSaltedPinHash(
-  claimPubkey: PublicKey,
-  pin: string
-): Promise<Uint8Array> {
-  const pinBytes = new TextEncoder().encode(pin.trim());
-  const combined = new Uint8Array(32 + pinBytes.length);
-  combined.set(claimPubkey.toBytes(), 0);
-  combined.set(pinBytes, 32);
-  const digest = await crypto.subtle.digest("SHA-256", combined);
-  zeroBytes(combined);
-  return new Uint8Array(digest);
-}
-
-export function calculateProtocolFee(amount: bigint, asset: AssetKind): {
+export function calculateProtocolFee(amount: bigint, _asset: AssetKind): {
   fee: bigint;
   net: bigint;
 } {
@@ -291,12 +321,6 @@ export async function fetchHushLink(
   const expiresAt = Number(view.getBigInt64(offset, true));
   offset += 8;
 
-  const hasPin = data[offset] === 1;
-  offset += 1;
-  if (hasPin) {
-    offset += 32;
-  }
-
   const bump = data[offset];
 
   return {
@@ -307,7 +331,6 @@ export async function fetchHushLink(
     asset: mint ? "USDC" : "SOL",
     amount,
     expiresAt,
-    hasPin,
     bump,
   };
 }
@@ -340,7 +363,6 @@ export function buildCreateSolLinkIx(params: {
   claimPubkey: PublicKey;
   amount: bigint;
   expiresAt: number;
-  pinHash: Uint8Array | null;
 }): TransactionInstruction {
   const [hushLink] = deriveHushLinkPda(params.claimPubkey);
   const disc = getDiscriminator("create_sol_link");
@@ -350,7 +372,7 @@ export function buildCreateSolLinkIx(params: {
   view.setBigUint64(32, params.amount, true);
   view.setBigInt64(40, BigInt(params.expiresAt), true);
 
-  const data = Buffer.concat([disc, args, encodeOptionBytes32(params.pinHash)]);
+  const data = Buffer.concat([disc, args]);
 
   return new TransactionInstruction({
     programId: PROGRAM_ID,
@@ -368,11 +390,10 @@ export function buildClaimSolLinkIx(params: {
   claimAuthority: PublicKey;
   maker: PublicKey;
   recipient: PublicKey;
-  pin: string | null;
 }): TransactionInstruction {
   const [hushLink] = deriveHushLinkPda(params.claimAuthority);
   const disc = getDiscriminator("claim_sol_link");
-  const data = Buffer.concat([disc, encodeOptionString(params.pin)]);
+  const data = disc;
 
   return new TransactionInstruction({
     programId: PROGRAM_ID,
@@ -413,7 +434,6 @@ export function buildCreateSplLinkIx(params: {
   mint?: PublicKey;
   amount: bigint;
   expiresAt: number;
-  pinHash: Uint8Array | null;
 }): TransactionInstruction {
   const mint = params.mint || DEVNET_USDC_MINT;
   const [hushLink] = deriveHushLinkPda(params.claimPubkey);
@@ -427,7 +447,7 @@ export function buildCreateSplLinkIx(params: {
   view.setBigUint64(32, params.amount, true);
   view.setBigInt64(40, BigInt(params.expiresAt), true);
 
-  const data = Buffer.concat([disc, args, encodeOptionBytes32(params.pinHash)]);
+  const data = Buffer.concat([disc, args]);
 
   return new TransactionInstruction({
     programId: PROGRAM_ID,
@@ -451,7 +471,6 @@ export function buildClaimSplLinkIx(params: {
   maker: PublicKey;
   recipient: PublicKey;
   mint?: PublicKey;
-  pin: string | null;
   relayerFee?: bigint | null;
 }): TransactionInstruction {
   const mint = params.mint || DEVNET_USDC_MINT;
@@ -472,7 +491,6 @@ export function buildClaimSplLinkIx(params: {
   const disc = getDiscriminator("claim_spl_link");
   const data = Buffer.concat([
     disc,
-    encodeOptionString(params.pin),
     encodeOptionU64(params.relayerFee),
   ]);
 
@@ -496,6 +514,98 @@ export function buildClaimSplLinkIx(params: {
     ],
     data,
   });
+}
+
+export async function createHushLink(
+  input: CreateHushLinkInput
+): Promise<CreateHushLinkResult> {
+  const connection = input.connection || new Connection(RPC_URL, "confirmed");
+  const mode: LinkSecurityMode = input.mode || "standard";
+  const rawAmount =
+    typeof input.amount === "bigint"
+      ? input.amount
+      : parseAssetAmount(input.amount, input.asset);
+
+  if (rawAmount <= BigInt(0)) {
+    throw new Error("Amount must be greater than zero");
+  }
+
+  const ttlSeconds = input.ttlSeconds ?? 7 * 86400;
+  const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
+
+  let claimPubkey: PublicKey;
+  let linkPda: PublicKey;
+  let fragment: string;
+  let secretB: string | undefined;
+
+  if (mode === "two_channel") {
+    const secrets = generateTwoChannelSecrets();
+    const derived = await deriveTwoChannelKeypair(secrets.secretA, secrets.secretB);
+    if (!derived) {
+      throw new Error("Failed to derive two-channel claim keypair");
+    }
+    claimPubkey = derived.claimKeypair.publicKey;
+    linkPda = derived.linkPda;
+    fragment = encodeTwoChannelFragment(secrets.secretA);
+    secretB = secrets.secretB;
+  } else {
+    const generated = generateLinkSecret();
+    claimPubkey = generated.claimKeypair.publicKey;
+    linkPda = generated.linkPda;
+    fragment = generated.secretBase58;
+  }
+
+  const ix =
+    input.asset === "SOL"
+      ? buildCreateSolLinkIx({
+          maker: input.signer.publicKey,
+          claimPubkey,
+          amount: rawAmount,
+          expiresAt,
+        })
+      : buildCreateSplLinkIx({
+          maker: input.signer.publicKey,
+          claimPubkey,
+          mint: input.mint,
+          amount: rawAmount,
+          expiresAt,
+        });
+
+  const { blockhash, lastValidBlockHeight } =
+    await connection.getLatestBlockhash("confirmed");
+  const tx = new Transaction({
+    feePayer: input.signer.publicKey,
+    blockhash,
+    lastValidBlockHeight,
+  }).add(ix);
+
+  let signature: string;
+  if (input.signer.signTransaction) {
+    const signed = await input.signer.signTransaction(tx);
+    signature = await connection.sendRawTransaction(signed.serialize(), {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+  } else if (input.signer.sendTransaction) {
+    signature = await input.signer.sendTransaction(tx, connection);
+  } else {
+    throw new Error("Signer must provide signTransaction or sendTransaction");
+  }
+
+  await connection.confirmTransaction(
+    { signature, blockhash, lastValidBlockHeight },
+    "confirmed"
+  );
+
+  const origin = (input.baseUrl || "https://hushsend.site").replace(/\/+$/, "");
+  return {
+    claimUrl: `${origin}/c/${linkPda.toBase58()}#${fragment}`,
+    linkPda: linkPda.toBase58(),
+    signature,
+    mode,
+    secretB,
+    expiresAt,
+  };
 }
 
 export function getOrCreateInstantWallet(): {

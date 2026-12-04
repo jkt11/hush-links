@@ -76,10 +76,33 @@ export function decodeRecoveryRef(
   }
 }
 
+const MAX_RATE_KEYS = 10_000;
 const rateWindow = new Map<string, number[]>();
 
-export function checkRateLimit(key: string, maxRequests = 4, windowMs = 60_000): boolean {
+function sweepRateWindow(now: number, maxWindowMs: number): void {
+  for (const [k, stamps] of rateWindow.entries()) {
+    const active = stamps.filter((t) => now - t < maxWindowMs);
+    if (active.length === 0) {
+      rateWindow.delete(k);
+    } else {
+      rateWindow.set(k, active);
+    }
+  }
+}
+
+export function checkRateLimit(
+  key: string,
+  maxRequests = 4,
+  windowMs = 60_000
+): boolean {
   const now = Date.now();
+  if (!rateWindow.has(key) && rateWindow.size >= MAX_RATE_KEYS) {
+    sweepRateWindow(now, windowMs);
+    if (rateWindow.size >= MAX_RATE_KEYS) {
+      const oldest = rateWindow.keys().next().value;
+      if (oldest !== undefined) rateWindow.delete(oldest);
+    }
+  }
   const timestamps = (rateWindow.get(key) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= maxRequests) {
     rateWindow.set(key, timestamps);

@@ -19,6 +19,7 @@ import {
   getOrCreateInstantWallet, keypairFromFragmentSecret, parseAssetAmount,
   parseTwoChannelFragment,
 } from "@/lib/hush-links";
+import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
 import { isValidSolanaAddress } from "@/lib/solana";
 
 type Avenue = "instant" | "wallet" | "exchange" | "fiat";
@@ -33,7 +34,6 @@ export default function ClaimPage() {
   const [avenue, setAvenue] = useState<Avenue>("instant");
   const [customAddress, setCustomAddress] = useState("");
   const [exchangeName, setExchangeName] = useState("Binance");
-  const [pin, setPin] = useState("");
   const [claiming, setClaiming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
@@ -124,10 +124,6 @@ export default function ClaimPage() {
       }
     }
 
-    if (linkData.hasPin && !/^\d{4}$/.test(pin)) {
-      return setError("Enter the 4-digit release PIN provided by the sender.");
-    }
-
     let recipientPubkey: PublicKey;
     let instantSecret: string | null = null;
 
@@ -148,8 +144,8 @@ export default function ClaimPage() {
 
       const feePayer = new PublicKey(meta.feePayer);
       const ix = linkData.asset === "SOL"
-        ? buildClaimSolLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey, pin: linkData.hasPin ? pin : null })
-        : buildClaimSplLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey, mint: linkData.mint!, pin: linkData.hasPin ? pin : null });
+        ? buildClaimSolLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey })
+        : buildClaimSplLinkIx({ feePayer, claimAuthority: claimKp.publicKey, maker: linkData.maker, recipient: recipientPubkey, mint: linkData.mint! });
 
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer, blockhash, lastValidBlockHeight }).add(ix);
@@ -286,7 +282,7 @@ export default function ClaimPage() {
     return (
       <div className="max-w-lg mx-auto px-5 py-20 text-center space-y-3">
         <h1 className="text-2xl font-extrabold text-[#17231C]">Link Already Claimed or Invalid</h1>
-        <p className="text-[14px] text-[#5C6661]">This Hush Link escrow PDA no longer exists on devnet (already claimed or recalled by the sender).</p>
+        <p className="text-[14px] text-[#5C6661]">This Hush Link escrow PDA no longer exists on {getClusterLabel()} (already claimed or recalled by the sender).</p>
       </div>
     );
   }
@@ -320,17 +316,6 @@ export default function ClaimPage() {
                 placeholder="Paste 22-character unlock code sent separately"
                 className="w-full bg-[#F4FAF6] border border-[#00C076] rounded-2xl px-4 py-2.5 font-mono-tabular text-[13px] text-[#17231C] outline-none"
               />
-            </div>
-          )}
-
-          {linkData.hasPin && (
-            <div className="space-y-1.5">
-              <label className="text-[12px] font-bold text-[#B45309] flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" /> Enter 4-Digit Release PIN
-              </label>
-              <input type="text" inputMode="numeric" maxLength={4} value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••"
-                className="w-full bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-2.5 font-mono-tabular font-bold text-center text-lg tracking-[0.4em] outline-none" />
             </div>
           )}
 
@@ -408,7 +393,7 @@ export default function ClaimPage() {
         <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 sm:p-8 space-y-5 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.08)]">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] font-bold text-[13px]"><Check className="w-4 h-4" /> Claimed Successfully</span>
-            <a href={`https://explorer.solana.com/tx/${claimedResult.signature}?cluster=devnet`} target="_blank" rel="noopener noreferrer"
+            <a href={getExplorerTxUrl(claimedResult.signature)} target="_blank" rel="noopener noreferrer"
               className="text-[13px] font-bold text-[#00C076] hover:underline flex items-center gap-1">Explorer <ExternalLink className="w-3.5 h-3.5" /></a>
           </div>
 
@@ -506,7 +491,7 @@ export default function ClaimPage() {
                     <div className="p-2.5 rounded-xl bg-[#E7F7F0] text-[12px] text-[#17231C] flex items-center justify-between">
                       <span className="font-semibold text-[#00C076]">Sent successfully</span>
                       <a
-                        href={`https://explorer.solana.com/tx/${sendTxSig}?cluster=devnet`}
+                        href={getExplorerTxUrl(sendTxSig)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="font-bold text-[#00C076] underline flex items-center gap-1"

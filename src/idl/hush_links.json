@@ -307,14 +307,7 @@
           }
         }
       ],
-      "args": [
-        {
-          "name": "pin",
-          "type": {
-            "option": "string"
-          }
-        }
-      ]
+      "args": []
     },
     {
       "name": "claim_spl_link",
@@ -574,12 +567,6 @@
       ],
       "args": [
         {
-          "name": "pin",
-          "type": {
-            "option": "string"
-          }
-        },
-        {
           "name": "relayer_fee",
           "type": {
             "option": "u64"
@@ -648,17 +635,6 @@
         {
           "name": "expires_at",
           "type": "i64"
-        },
-        {
-          "name": "pin_hash",
-          "type": {
-            "option": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
-          }
         }
       ]
     },
@@ -847,17 +823,6 @@
         {
           "name": "expires_at",
           "type": "i64"
-        },
-        {
-          "name": "pin_hash",
-          "type": {
-            "option": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
-          }
         }
       ]
     }
@@ -895,51 +860,41 @@
     },
     {
       "code": 6003,
-      "name": "PinRequired",
-      "msg": "PIN is required to claim this Hush Link"
-    },
-    {
-      "code": 6004,
-      "name": "InvalidPin",
-      "msg": "Invalid release PIN"
-    },
-    {
-      "code": 6005,
       "name": "UnauthorizedCancel",
       "msg": "Only the link creator can cancel before expiration"
     },
     {
-      "code": 6006,
+      "code": 6004,
       "name": "InvalidAssetType",
       "msg": "Invalid asset type for this instruction"
     },
     {
-      "code": 6007,
+      "code": 6005,
       "name": "InvalidMint",
       "msg": "Mint does not match the escrowed token"
     },
     {
-      "code": 6008,
+      "code": 6006,
       "name": "InvalidRelayerFee",
       "msg": "Relayer fee cannot be claimed when fee_payer equals recipient"
     },
     {
-      "code": 6009,
+      "code": 6007,
       "name": "RelayerFeeTooHigh",
       "msg": "Requested relayer fee exceeds maximum allowed cap"
     },
     {
-      "code": 6010,
+      "code": 6008,
       "name": "MissingRelayerAta",
       "msg": "Relayer token account is required for non-zero relayer fee"
     },
     {
-      "code": 6011,
+      "code": 6009,
       "name": "InvalidRelayerAta",
       "msg": "Relayer token account owner is invalid"
     },
     {
-      "code": 6012,
+      "code": 6010,
       "name": "MathOverflow",
       "msg": "Arithmetic overflow or underflow"
     }
@@ -971,17 +926,6 @@
           {
             "name": "expires_at",
             "type": "i64"
-          },
-          {
-            "name": "pin_hash",
-            "type": {
-              "option": {
-                "array": [
-                  "u8",
-                  32
-                ]
-              }
-            }
           },
           {
             "name": "bump",

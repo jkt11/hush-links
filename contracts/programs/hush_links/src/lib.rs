@@ -1,5 +1,4 @@
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::hash::hashv;
 use anchor_lang::system_program::{self, Transfer};
 use anchor_spl::associated_token::AssociatedToken;
 use anchor_spl::token_interface::{
@@ -25,7 +24,6 @@ pub mod hush_links {
         claim_pubkey: Pubkey,
         amount: u64,
         expires_at: i64,
-        pin_hash: Option<[u8; 32]>,
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         require!(expires_at > now, HushError::InvalidExpiry);
@@ -37,7 +35,6 @@ pub mod hush_links {
         link.mint = None;
         link.amount = amount;
         link.expires_at = expires_at;
-        link.pin_hash = pin_hash;
         link.bump = ctx.bumps.hush_link;
 
         system_program::transfer(
@@ -54,13 +51,11 @@ pub mod hush_links {
         Ok(())
     }
 
-    pub fn claim_sol_link(ctx: Context<ClaimSolLink>, pin: Option<String>) -> Result<()> {
+    pub fn claim_sol_link(ctx: Context<ClaimSolLink>) -> Result<()> {
         let link = &ctx.accounts.hush_link;
         let now = Clock::get()?.unix_timestamp;
         require!(now <= link.expires_at, HushError::LinkExpired);
         require!(link.mint.is_none(), HushError::InvalidAssetType);
-
-        verify_pin(&link.claim_pubkey, link.pin_hash, pin)?;
 
         let fee = calculate_fee(link.amount, MIN_SOL_FEE)?;
         let net_payout = link
@@ -104,7 +99,6 @@ pub mod hush_links {
         claim_pubkey: Pubkey,
         amount: u64,
         expires_at: i64,
-        pin_hash: Option<[u8; 32]>,
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         require!(expires_at > now, HushError::InvalidExpiry);
@@ -116,7 +110,6 @@ pub mod hush_links {
         link.mint = Some(ctx.accounts.mint.key());
         link.amount = amount;
         link.expires_at = expires_at;
-        link.pin_hash = pin_hash;
         link.bump = ctx.bumps.hush_link;
 
         transfer_checked(
@@ -138,7 +131,6 @@ pub mod hush_links {
 
     pub fn claim_spl_link(
         ctx: Context<ClaimSplLink>,
-        pin: Option<String>,
         relayer_fee: Option<u64>,
     ) -> Result<()> {
         let link = &ctx.accounts.hush_link;
@@ -148,8 +140,6 @@ pub mod hush_links {
             link.mint == Some(ctx.accounts.mint.key()),
             HushError::InvalidMint
         );
-
-        verify_pin(&link.claim_pubkey, link.pin_hash, pin)?;
 
         let requested_relayer_fee = relayer_fee.unwrap_or(0);
         if requested_relayer_fee > 0 {
@@ -197,6 +187,16 @@ pub mod hush_links {
                 .relayer_ata
                 .as_ref()
                 .ok_or(HushError::MissingRelayerAta)?;
+            let expected_relayer_ata =
+                anchor_spl::associated_token::get_associated_token_address_with_program_id(
+                    &ctx.accounts.mint.key(),
+                    &ctx.accounts.fee_payer.key(),
+                    &ctx.accounts.token_program.key(),
+                );
+            require!(
+                relayer_ata_info.key() == expected_relayer_ata,
+                HushError::InvalidRelayerAta
+            );
             require!(
                 *relayer_ata_info.owner == ctx.accounts.token_program.key(),
                 HushError::InvalidRelayerAta
@@ -291,19 +291,6 @@ pub mod hush_links {
     }
 }
 
-fn verify_pin(
-    claim_pubkey: &Pubkey,
-    expected_hash: Option<[u8; 32]>,
-    provided_pin: Option<String>,
-) -> Result<()> {
-    if let Some(expected) = expected_hash {
-        let pin_str = provided_pin.ok_or(HushError::PinRequired)?;
-        let computed = hashv(&[claim_pubkey.as_ref(), pin_str.as_bytes()]).to_bytes();
-        require!(computed == expected, HushError::InvalidPin);
-    }
-    Ok(())
-}
-
 fn calculate_fee(amount: u64, min_fee: u64) -> Result<u64> {
     let bps_fee = amount
         .checked_mul(FEE_BPS)
@@ -321,7 +308,6 @@ pub struct HushLink {
     pub mint: Option<Pubkey>,
     pub amount: u64,
     pub expires_at: i64,
-    pub pin_hash: Option<[u8; 32]>,
     pub bump: u8,
 }
 
@@ -511,10 +497,6 @@ pub enum HushError {
     AmountBelowMinimum,
     #[msg("This Hush Link has expired and can only be refunded to the sender")]
     LinkExpired,
-    #[msg("PIN is required to claim this Hush Link")]
-    PinRequired,
-    #[msg("Invalid release PIN")]
-    InvalidPin,
     #[msg("Only the link creator can cancel before expiration")]
     UnauthorizedCancel,
     #[msg("Invalid asset type for this instruction")]

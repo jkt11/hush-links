@@ -1,3 +1,4 @@
+import { PROGRAM_ID, getExplorerAddressUrl } from "@/lib/hush-links";
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import Link from "next/link";
@@ -59,7 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </div>
               <div className="flex items-center gap-6 font-medium">
                 <Link href="/info" className="hover:text-[#00C076] transition-colors">Security Model</Link>
-                <a href="https://explorer.solana.com/address/TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak?cluster=devnet" target="_blank" rel="noopener noreferrer" className="hover:text-[#00C076] transition-colors">Explorer</a>
+                <a href={getExplorerAddressUrl(PROGRAM_ID.toBase58())} target="_blank" rel="noopener noreferrer" className="hover:text-[#00C076] transition-colors">Explorer</a>
               </div>
             </div>
           </footer>

@@ -33,14 +33,6 @@ function deriveHushLinkPda(
   return pda;
 }
 
-function computeSaltedPinHash(claimPubkey: PublicKey, pin: string): number[] {
-  const digest = createHash("sha256")
-    .update(claimPubkey.toBuffer())
-    .update(Buffer.from(pin, "utf8"))
-    .digest();
-  return Array.from(digest);
-}
-
 describe("hush_links escrow protocol", () => {
   const provider = anchor.AnchorProvider.env();
   anchor.setProvider(provider);
@@ -73,7 +65,7 @@ describe("hush_links escrow protocol", () => {
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
 
     await program.methods
-      .createSolLink(claimAuthority.publicKey, amount, expiresAt, null)
+      .createSolLink(claimAuthority.publicKey, amount, expiresAt)
       .accounts({
         maker: maker.publicKey,
         hushLink,
@@ -86,7 +78,7 @@ describe("hush_links escrow protocol", () => {
 
     // Relayer sponsors transaction fee; recipient has 0 SOL
     await program.methods
-      .claimSolLink(null)
+      .claimSolLink()
       .accounts({
         feePayer: relayer.publicKey,
         claimAuthority: claimAuthority.publicKey,
@@ -110,8 +102,7 @@ describe("hush_links escrow protocol", () => {
     expect(treasuryAfter - treasuryBefore).to.be.at.least(expectedFee - 25_000);
     expect(pdaInfo).to.be.null;
   });
-
-  it("enforces salted 4-digit release PIN on claim", async () => {
+  it("allows claiming a SOL link without a release PIN", async () => {
     const claimAuthority = Keypair.generate();
     const recipient = Keypair.generate();
     const hushLink = deriveHushLinkPda(
@@ -119,13 +110,11 @@ describe("hush_links escrow protocol", () => {
       claimAuthority.publicKey
     );
 
-    const pin = "4829";
-    const pinHash = computeSaltedPinHash(claimAuthority.publicKey, pin);
-    const amount = new anchor.BN(20_000_000); // 0.02 SOL
+    const amount = new anchor.BN(25_000_000); // 0.025 SOL
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
 
     await program.methods
-      .createSolLink(claimAuthority.publicKey, amount, expiresAt, pinHash)
+      .createSolLink(claimAuthority.publicKey, amount, expiresAt)
       .accounts({
         maker: maker.publicKey,
         hushLink,
@@ -134,49 +123,10 @@ describe("hush_links escrow protocol", () => {
       .signers([maker])
       .rpc();
 
-    // Attempt without PIN -> PinRequired
-    let missingPinFailed = false;
-    try {
-      await program.methods
-        .claimSolLink(null)
-        .accounts({
-          feePayer: relayer.publicKey,
-          claimAuthority: claimAuthority.publicKey,
-          maker: maker.publicKey,
-          recipient: recipient.publicKey,
-          treasury: TREASURY_PUBKEY,
-          hushLink,
-        })
-        .signers([relayer, claimAuthority])
-        .rpc();
-    } catch (err: any) {
-      missingPinFailed = String(err).includes("PinRequired");
-    }
-    expect(missingPinFailed).to.be.true;
+    const recipientBefore = await connection.getBalance(recipient.publicKey);
 
-    // Attempt with wrong PIN -> InvalidPin
-    let wrongPinFailed = false;
-    try {
-      await program.methods
-        .claimSolLink("0000")
-        .accounts({
-          feePayer: relayer.publicKey,
-          claimAuthority: claimAuthority.publicKey,
-          maker: maker.publicKey,
-          recipient: recipient.publicKey,
-          treasury: TREASURY_PUBKEY,
-          hushLink,
-        })
-        .signers([relayer, claimAuthority])
-        .rpc();
-    } catch (err: any) {
-      wrongPinFailed = String(err).includes("InvalidPin");
-    }
-    expect(wrongPinFailed).to.be.true;
-
-    // Attempt with valid PIN -> succeeds
     await program.methods
-      .claimSolLink(pin)
+      .claimSolLink()
       .accounts({
         feePayer: relayer.publicKey,
         claimAuthority: claimAuthority.publicKey,
@@ -188,8 +138,9 @@ describe("hush_links escrow protocol", () => {
       .signers([relayer, claimAuthority])
       .rpc();
 
-    const recipientBalance = await connection.getBalance(recipient.publicKey);
-    expect(recipientBalance).to.equal(20_000_000 - 60_000);
+    const recipientAfter = await connection.getBalance(recipient.publicKey);
+    const expectedFee = 75_000; // 0.30% of 0.025 SOL (> 50,000 floor)
+    expect(recipientAfter - recipientBefore).to.equal(25_000_000 - expectedFee);
   });
 
   it("creates an SPL token link and settles gaslessly with ATA creation", async () => {
@@ -239,12 +190,7 @@ describe("hush_links escrow protocol", () => {
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
 
     await program.methods
-      .createSplLink(
-        claimAuthority.publicKey,
-        new anchor.BN(depositAmount),
-        expiresAt,
-        null
-      )
+      .createSplLink(claimAuthority.publicKey, new anchor.BN(depositAmount), expiresAt)
       .accounts({
         maker: maker.publicKey,
         mint,
@@ -271,6 +217,7 @@ describe("hush_links escrow protocol", () => {
         vaultAta,
         recipientAta,
         treasuryAta,
+        relayerAta: null,
         tokenProgram: TOKEN_PROGRAM_ID,
         associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
@@ -302,7 +249,7 @@ describe("hush_links escrow protocol", () => {
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
 
     await program.methods
-      .createSolLink(claimAuthority.publicKey, amount, expiresAt, null)
+      .createSolLink(claimAuthority.publicKey, amount, expiresAt)
       .accounts({
         maker: maker.publicKey,
         hushLink,
@@ -365,7 +312,7 @@ describe("hush_links escrow protocol", () => {
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 2);
 
     await program.methods
-      .createSolLink(claimAuthority.publicKey, amount, expiresAt, null)
+      .createSolLink(claimAuthority.publicKey, amount, expiresAt)
       .accounts({
         maker: maker.publicKey,
         hushLink,
@@ -395,5 +342,67 @@ describe("hush_links escrow protocol", () => {
 
     const makerAfter = await connection.getBalance(maker.publicKey);
     expect(makerAfter).to.be.greaterThan(makerBefore + 25_000_000);
+  });
+
+  it("rejects spoofed relayer_ata when relayer_fee is non-zero", async () => {
+    const mint = await createMint(connection, maker, maker.publicKey, null, 6);
+    const makerAta = await getOrCreateAssociatedTokenAccount(
+      connection, maker, mint, maker.publicKey
+    );
+    await mintTo(connection, maker, mint, makerAta.address, maker, 10_000_000);
+
+    const claimAuthority = Keypair.generate();
+    const recipient = Keypair.generate();
+    const attacker = Keypair.generate();
+    const hushLink = deriveHushLinkPda(program.programId, claimAuthority.publicKey);
+    const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
+    const recipientAta = getAssociatedTokenAddressSync(mint, recipient.publicKey, true);
+    const treasuryAta = getAssociatedTokenAddressSync(mint, TREASURY_PUBKEY, true);
+    const spoofRelayerAta = await getOrCreateAssociatedTokenAccount(
+      connection, maker, mint, attacker.publicKey
+    );
+
+    const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
+    await program.methods
+      .createSplLink(claimAuthority.publicKey, new anchor.BN(2_000_000), expiresAt)
+      .accounts({
+        maker: maker.publicKey,
+        mint,
+        makerAta: makerAta.address,
+        hushLink,
+        vaultAta,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+
+    let rejected = false;
+    try {
+      await program.methods
+        .claimSplLink(new anchor.BN(50_000))
+        .accounts({
+          feePayer: relayer.publicKey,
+          claimAuthority: claimAuthority.publicKey,
+          maker: maker.publicKey,
+          recipient: recipient.publicKey,
+          treasury: TREASURY_PUBKEY,
+          mint,
+          hushLink,
+          vaultAta,
+          recipientAta,
+          treasuryAta,
+          relayerAta: spoofRelayerAta.address,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([relayer, claimAuthority])
+        .rpc();
+    } catch (err: any) {
+      rejected = String(err).includes("InvalidRelayerAta");
+    }
+    expect(rejected).to.be.true;
   });
 });
