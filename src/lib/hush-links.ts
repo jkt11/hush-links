@@ -1,6 +1,6 @@
 export function getClusterLabel(): string {
-  const raw = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "mainnet-beta").toLowerCase();
-  return raw.includes("devnet") ? "devnet" : "mainnet-beta";
+  const raw = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet").toLowerCase();
+  return raw.includes("mainnet") ? "mainnet-beta" : "devnet";
 }
 
 export function getExplorerTxUrl(signature: string): string {
@@ -463,7 +463,7 @@ export function buildCreateSplLinkIx(params: {
   amount: bigint;
   expiresAt: number;
 }): TransactionInstruction {
-  const mint = params.mint || DEVNET_USDC_MINT;
+  const mint = params.mint || USDC_MINT;
   const [hushLink] = deriveHushLinkPda(params.claimPubkey);
   const makerAta = getAssociatedTokenAddressSync(mint, params.maker);
   const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
@@ -501,7 +501,7 @@ export function buildClaimSplLinkIx(params: {
   mint?: PublicKey;
   relayerFee?: bigint | null;
 }): TransactionInstruction {
-  const mint = params.mint || DEVNET_USDC_MINT;
+  const mint = params.mint || USDC_MINT;
   const [hushLink] = deriveHushLinkPda(params.claimAuthority);
   const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);
   const recipientAta = getAssociatedTokenAddressSync(mint, params.recipient, true);
@@ -700,7 +700,7 @@ export function buildCancelSplLinkIx(params: {
   claimPubkey: PublicKey;
   mint?: PublicKey;
 }): TransactionInstruction {
-  const mint = params.mint || DEVNET_USDC_MINT;
+  const mint = params.mint || USDC_MINT;
   const [hushLink] = deriveHushLinkPda(params.claimPubkey);
   const makerAta = getAssociatedTokenAddressSync(mint, params.maker);
   const vaultAta = getAssociatedTokenAddressSync(mint, hushLink, true);

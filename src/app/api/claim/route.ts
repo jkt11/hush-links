@@ -62,26 +62,15 @@ function getClientIp(req: NextRequest): string {
   return forwarded || "anon";
 }
 
-function parseOptionStringLength(data: Buffer, offset: number): number | null {
-  if (offset >= data.length) return null;
-  const tag = data[offset];
-  if (tag === 0) return offset + 1;
-  if (tag !== 1 || offset + 5 > data.length) return null;
-  const strLen = data.readUInt32LE(offset + 1);
-  const nextOffset = offset + 5 + strLen;
-  if (nextOffset > data.length) return null;
-  return nextOffset;
-}
-
 function decodeRelayerFeeArg(data: Buffer): bigint | null {
-  const afterPin = parseOptionStringLength(data, 8);
-  if (afterPin === null || afterPin >= data.length) return null;
-  const tag = data[afterPin];
-  if (tag === 0) {
-    return afterPin + 1 === data.length ? BigInt(0) : null;
+  // Layout after 8-byte instruction discriminator: Borsh Option<u64>
+  // - 9 bytes total: [0x00] => None (0)
+  // - 17 bytes total: [0x01, ...8-byte little-endian u64] => Some(fee)
+  if (data.length === 9 && data[8] === 0) {
+    return BigInt(0);
   }
-  if (tag === 1 && afterPin + 9 === data.length) {
-    return data.readBigUInt64LE(afterPin + 1);
+  if (data.length === 17 && data[8] === 1) {
+    return data.readBigUInt64LE(9);
   }
   return null;
 }
