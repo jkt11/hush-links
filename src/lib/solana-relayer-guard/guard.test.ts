@@ -8,6 +8,8 @@ import {
   extractNetRelayerLamportSpend,
 } from "./index";
 
+const DAY_MS = 86_400_000;
+
 test("persists rate-limit counters across SQLite re-opens", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "relayer-guard-"));
   const dbPath = path.join(tmpDir, "guard.db");
@@ -45,7 +47,7 @@ test("persists rate-limit counters across SQLite re-opens", () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("enforces in-flight reservation and terminal settlement lock", () => {
+test("enforces in-flight reservation, reconciling lock, and terminal settlement lock", () => {
   const guard = new SolanaRelayerGuard({
     dbPath: ":memory:",
     dailySpendCapLamports: BigInt(100_000_000),
@@ -59,13 +61,17 @@ test("enforces in-flight reservation and terminal settlement lock", () => {
   const duplicate = guard.reserveClaim("pda_123", 2000);
   assert.equal(duplicate.status, "in_flight");
 
-  guard.markClaimSettled("pda_123", "sig_abc", 3000);
-  const afterSettled = guard.reserveClaim("pda_123", 40_000);
+  guard.markClaimReconciling("pda_123", 120_000, 3000);
+  const duringReconcile = guard.reserveClaim("pda_123", 200_000);
+  assert.equal(duringReconcile.status, "in_flight");
+
+  guard.markClaimSettled("pda_123", "sig_abc", 205_000);
+  const afterSettled = guard.reserveClaim("pda_123", 250_000);
   assert.equal(afterSettled.status, "already_settled");
   guard.close();
 });
 
-test("accounts for active reservations in float floor and keeps uncertain spend locked", () => {
+test("accounts for active reservations in float floor and keeps pre-broadcast reconciling spend locked", () => {
   const guard = new SolanaRelayerGuard({
     dbPath: ":memory:",
     dailySpendCapLamports: BigInt(20_000_000),
@@ -73,7 +79,6 @@ test("accounts for active reservations in float floor and keeps uncertain spend 
     reservationTtlMs: 30_000,
   });
 
-  // Balance is 53,500,000; min float is 50,000,000 -> only 3,500,000 headroom
   const r1 = guard.reserveSpendBudget({
     reservationId: "res_1",
     resourceId: "pda_1",
@@ -83,7 +88,6 @@ test("accounts for active reservations in float floor and keeps uncertain spend 
   });
   assert.equal(r1.allowed, true);
 
-  // Second concurrent SPL claim would push balance down to 49,300,000 (< 50,000,000 floor)
   const r2 = guard.reserveSpendBudget({
     reservationId: "res_2",
     resourceId: "pda_2",
@@ -93,8 +97,7 @@ test("accounts for active reservations in float floor and keeps uncertain spend 
   });
   assert.equal(r2.allowed, false);
 
-  // Simulate uncertain broadcast past initial 30s TTL
-  guard.extendSpendReconciliationLock("res_1", 120_000, 11_000);
+  guard.markSpendReconciling("res_1", 120_000, 11_000);
   const pastInitialTtl = guard.reserveSpendBudget({
     reservationId: "res_3",
     resourceId: "pda_3",
@@ -104,7 +107,6 @@ test("accounts for active reservations in float floor and keeps uncertain spend 
   });
   assert.equal(pastInitialTtl.allowed, false);
 
-  // Reconcile actual net spend from preBalances/postBalances
   const actualNet = extractNetRelayerLamportSpend({
     accountKeys: [{ toBase58: () => "relayer_pk" }, { toBase58: () => "other_pk" }],
     feePayerBase58: "relayer_pk",
@@ -113,5 +115,106 @@ test("accounts for active reservations in float floor and keeps uncertain spend 
   });
   assert.equal(actualNet, BigInt(850_000));
   guard.reconcileSpend("res_1", actualNet, 46_000);
+  guard.close();
+});
+
+test("enforces daily cap across concurrent reservations, replaces estimate on reconcile, expires old spend, and keeps reconciling past 24h", () => {
+  const guard = new SolanaRelayerGuard({
+    dbPath: ":memory:",
+    dailySpendCapLamports: BigInt(5_000_000),
+    minFloatLamports: BigInt(10_000_000),
+    reservationTtlMs: 30_000,
+  });
+  const bal = BigInt(200_000_000);
+  const t0 = 1_700_000_000_000;
+
+  // Two concurrent 2.1M reservations = 4.2M used; third 2.1M exceeds 5.0M daily cap
+  const c1 = guard.reserveSpendBudget({
+    reservationId: "c1",
+    resourceId: "p1",
+    estimatedLamports: BigInt(2_100_000),
+    currentBalanceLamports: bal,
+    nowMs: t0,
+  });
+  const c2 = guard.reserveSpendBudget({
+    reservationId: "c2",
+    resourceId: "p2",
+    estimatedLamports: BigInt(2_100_000),
+    currentBalanceLamports: bal,
+    nowMs: t0 + 100,
+  });
+  const c3Blocked = guard.reserveSpendBudget({
+    reservationId: "c3",
+    resourceId: "p3",
+    estimatedLamports: BigInt(2_100_000),
+    currentBalanceLamports: bal,
+    nowMs: t0 + 200,
+  });
+  assert.equal(c1.allowed, true);
+  assert.equal(c2.allowed, true);
+  assert.equal(c3Blocked.allowed, false);
+
+  // Reconcile c1 at 600,000 actual net spend and release c2 -> 600,000 used, 4.4M remaining
+  guard.reconcileSpend("c1", BigInt(600_000), t0 + 500);
+  guard.releaseSpendReservation("c2", t0 + 500);
+
+  const c3Allowed = guard.reserveSpendBudget({
+    reservationId: "c3",
+    resourceId: "p3",
+    estimatedLamports: BigInt(2_100_000),
+    currentBalanceLamports: bal,
+    nowMs: t0 + 600,
+  });
+  assert.equal(c3Allowed.allowed, true);
+  guard.reconcileSpend("c3", BigInt(2_100_000), t0 + 700);
+  // Total reconciled in window = 2,700,000
+
+  // Uncertain spend marked reconciling remains counted even after 24h until reconciled
+  const stuckUncertain = guard.reserveSpendBudget({
+    reservationId: "stuck",
+    resourceId: "p_stuck",
+    estimatedLamports: BigInt(2_100_000),
+    currentBalanceLamports: bal,
+    nowMs: t0 + 800,
+  });
+  assert.equal(stuckUncertain.allowed, true);
+  guard.markSpendReconciling("stuck", 120_000, t0 + 850);
+  // Now 2,700,000 + 2,100,000 = 4,800,000 committed; another 2,100,000 fails
+  assert.equal(
+    guard.reserveSpendBudget({
+      reservationId: "after_stuck",
+      resourceId: "p_after_stuck",
+      estimatedLamports: BigInt(2_100_000),
+      currentBalanceLamports: bal,
+      nowMs: t0 + 900,
+    }).allowed,
+    false
+  );
+
+  // Advance past 24h: reconciled c1 & c3 expire from rolling window, but reconciling 'stuck' stays counted
+  const later = t0 + DAY_MS + 10_000;
+  assert.equal(
+    guard.reserveSpendBudget({
+      reservationId: "day2_over",
+      resourceId: "p_d2_over",
+      estimatedLamports: BigInt(3_000_000),
+      currentBalanceLamports: bal,
+      nowMs: later,
+    }).allowed,
+    false
+  );
+
+  // Once 'stuck' is reconciled at 10,000 lamports, 2,100,000 fits easily on day 2
+  guard.reconcileSpend("stuck", BigInt(10_000), later + 100);
+  assert.equal(
+    guard.reserveSpendBudget({
+      reservationId: "day2_ok",
+      resourceId: "p_d2_ok",
+      estimatedLamports: BigInt(2_100_000),
+      currentBalanceLamports: bal,
+      nowMs: later + 200,
+    }).allowed,
+    true
+  );
   guard.close();
 });

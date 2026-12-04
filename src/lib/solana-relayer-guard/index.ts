@@ -64,7 +64,7 @@ export class SolanaRelayerGuard {
 
       CREATE TABLE IF NOT EXISTS claim_reservations (
         resource_id TEXT PRIMARY KEY,
-        state TEXT NOT NULL, -- 'in_flight' | 'settled'
+        state TEXT NOT NULL, -- 'in_flight' | 'reconciling' | 'settled'
         expires_at_ms INTEGER NOT NULL,
         signature TEXT,
         updated_at_ms INTEGER NOT NULL
@@ -178,6 +178,10 @@ export class SolanaRelayerGuard {
         return { status: "already_settled", signature: row.signature };
       }
 
+      if (row?.state === "reconciling") {
+        return { status: "in_flight", expiresAtMs: row.expires_at_ms };
+      }
+
       if (row?.state === "in_flight" && row.expires_at_ms > nowMs) {
         return { status: "in_flight", expiresAtMs: row.expires_at_ms };
       }
@@ -199,6 +203,18 @@ export class SolanaRelayerGuard {
     });
   }
 
+  markClaimReconciling(resourceId: string, holdMs = 120_000, nowMs = Date.now()): void {
+    this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE claim_reservations
+           SET state = 'reconciling', expires_at_ms = ?, updated_at_ms = ?
+           WHERE resource_id = ? AND state IN ('in_flight', 'reconciling')`
+        )
+        .run(nowMs + holdMs, nowMs, resourceId);
+    });
+  }
+
   markClaimSettled(resourceId: string, signature: string, nowMs = Date.now()): void {
     this.withImmediateTx(() => {
       this.db
@@ -216,22 +232,14 @@ export class SolanaRelayerGuard {
   }
 
   extendClaimReconciliationLock(resourceId: string, holdMs = 120_000, nowMs = Date.now()): void {
-    this.withImmediateTx(() => {
-      this.db
-        .prepare(
-          `UPDATE claim_reservations
-           SET expires_at_ms = ?, updated_at_ms = ?
-           WHERE resource_id = ? AND state = 'in_flight'`
-        )
-        .run(nowMs + holdMs, nowMs, resourceId);
-    });
+    this.markClaimReconciling(resourceId, holdMs, nowMs);
   }
 
   releaseClaimReservation(resourceId: string): void {
     this.withImmediateTx(() => {
       this.db
         .prepare(
-          "DELETE FROM claim_reservations WHERE resource_id = ? AND state = 'in_flight'"
+          "DELETE FROM claim_reservations WHERE resource_id = ? AND state IN ('in_flight', 'reconciling')"
         )
         .run(resourceId);
     });
@@ -263,22 +271,31 @@ export class SolanaRelayerGuard {
     const cutoffMs = nowMs - 86_400_000;
     const rows = this.db
       .prepare(
-        `SELECT state, reserved_lamports, actual_lamports, expires_at_ms
+        `SELECT state, reserved_lamports, actual_lamports, expires_at_ms, created_at_ms
          FROM spend_ledger
-         WHERE created_at_ms >= ? AND state IN ('reserved', 'reconciling', 'reconciled')`
+         WHERE state IN ('reserved', 'reconciling', 'reconciled')`
       )
-      .all(cutoffMs) as Array<{
+      .all() as Array<{
       state: string;
       reserved_lamports: string;
       actual_lamports: string;
       expires_at_ms: number;
+      created_at_ms: number;
     }>;
 
     let total = BigInt(0);
     for (const row of rows) {
+      // Uncertain reconciling rows stay counted until reconciled or released, even across 24h
+      if (row.state === "reconciling") {
+        total += BigInt(row.reserved_lamports);
+        continue;
+      }
+      if (row.created_at_ms < cutoffMs) {
+        continue;
+      }
       if (row.state === "reconciled") {
         total += BigInt(row.actual_lamports);
-      } else if (row.state === "reconciling" || row.expires_at_ms > nowMs) {
+      } else if (row.state === "reserved" && row.expires_at_ms > nowMs) {
         total += BigInt(row.reserved_lamports);
       }
     }
@@ -345,7 +362,7 @@ export class SolanaRelayerGuard {
     });
   }
 
-  extendSpendReconciliationLock(
+  markSpendReconciling(
     reservationId: string,
     holdMs = 120_000,
     nowMs = Date.now()
@@ -359,6 +376,14 @@ export class SolanaRelayerGuard {
         )
         .run(nowMs + holdMs, nowMs, reservationId);
     });
+  }
+
+  extendSpendReconciliationLock(
+    reservationId: string,
+    holdMs = 120_000,
+    nowMs = Date.now()
+  ): void {
+    this.markSpendReconciling(reservationId, holdMs, nowMs);
   }
 
   reconcileSpend(

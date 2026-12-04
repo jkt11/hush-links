@@ -401,6 +401,9 @@ export async function POST(req: NextRequest) {
     }
 
     const rawTx = tx.serialize();
+    // Persist 'reconciling' state before network broadcast so a crash mid-send cannot drop spend/claim locks
+    guard.markClaimReconciling(linkPdaBase58, 120_000);
+    guard.markSpendReconciling(spendReservationId, 120_000);
     broadcastAttempted = true;
     const signature = await connection.sendRawTransaction(rawTx, {
       skipPreflight: false,
