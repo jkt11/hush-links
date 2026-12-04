@@ -8,13 +8,12 @@ import {
 import bs58 from "bs58";
 import {
   type AssetKind,
-  DEVNET_USDC_MINT,
+  USDC_MINT,
   RPC_URL,
   buildClaimSolLinkIx,
   buildClaimSplLinkIx,
   buildCreateSolLinkIx,
   buildCreateSplLinkIx,
-  computeSaltedPinHash,
   deriveHushLinkPda,
   deriveTwoChannelKeypair,
   encodeTwoChannelFragment,
@@ -31,7 +30,6 @@ export interface CreateAgentLinkInput {
   asset: AssetKind;
   ttlSeconds?: number;
   twoChannel?: boolean;
-  pin?: string | null;
   baseUrl?: string;
   rpcUrl?: string;
   keypairPath?: string;
@@ -56,7 +54,6 @@ export interface ClaimAgentLinkInput {
   secretFragment: string;
   secretB?: string | null;
   recipientAddress: string;
-  pin?: string | null;
   apiBaseUrl?: string;
   rpcUrl?: string;
 }
@@ -87,10 +84,6 @@ export async function createAgentHushLink(
   if (rawAmount <= BigInt(0)) {
     throw new Error(`Invalid ${input.asset} amount: ${input.amount}`);
   }
-  if (!input.twoChannel && input.pin && !/^\d{4}$/.test(input.pin)) {
-    throw new Error("PIN must be a 4-digit code if provided.");
-  }
-
   const maker = loadAgentKeypair(input);
   const connection = new Connection(rpcUrl, "confirmed");
   const expiresAt = Math.floor(Date.now() / 1000) + (input.ttlSeconds ?? 3600);
@@ -101,7 +94,6 @@ export async function createAgentHushLink(
   let secretBase58: string | undefined;
   let secretA: string | undefined;
   let secretB: string | undefined;
-  let pinHash: Uint8Array | null = null;
 
   if (input.twoChannel) {
     const secrets = generateTwoChannelSecrets();
@@ -120,9 +112,6 @@ export async function createAgentHushLink(
     linkPda = generated.linkPda;
     fragment = generated.secretBase58;
     secretBase58 = generated.secretBase58;
-    pinHash = input.pin
-      ? await computeSaltedPinHash(claimPubkey, input.pin)
-      : null;
   }
 
   const ix =
@@ -132,15 +121,13 @@ export async function createAgentHushLink(
           claimPubkey,
           amount: rawAmount,
           expiresAt,
-          pinHash,
         })
       : buildCreateSplLinkIx({
           maker: maker.publicKey,
           claimPubkey,
-          mint: DEVNET_USDC_MINT,
+          mint: USDC_MINT,
           amount: rawAmount,
           expiresAt,
-          pinHash,
         });
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
@@ -220,8 +207,6 @@ export async function claimAgentHushLink(
   };
   const relayerFeePayer = new PublicKey(meta.feePayer);
 
-  const effectivePin = parsed.isTwoChannel ? null : (input.pin ?? null);
-
   const ix =
     link.asset === "SOL"
       ? buildClaimSolLinkIx({
@@ -229,15 +214,13 @@ export async function claimAgentHushLink(
           claimAuthority: claimKeypair.publicKey,
           maker: link.maker,
           recipient,
-          pin: effectivePin,
         })
       : buildClaimSplLinkIx({
           feePayer: relayerFeePayer,
           claimAuthority: claimKeypair.publicKey,
           maker: link.maker,
           recipient,
-          mint: link.mint || DEVNET_USDC_MINT,
-          pin: effectivePin,
+          mint: link.mint || USDC_MINT,
           relayerFee: meta.relayerSplFee ? BigInt(meta.relayerSplFee) : BigInt(0),
         });
 
@@ -277,13 +260,12 @@ if (require.main === module) {
       const amount = process.argv[4] || (asset === "SOL" ? "0.02" : "1");
       const flag = process.argv[5] || "";
       const twoChannel = flag === "--two-channel" || flag === "2c";
-      const pin = !twoChannel && flag ? flag : null;
-      const res = await createAgentHushLink({ asset, amount, twoChannel, pin });
+      const res = await createAgentHushLink({ asset, amount, twoChannel });
       console.log(JSON.stringify(res, null, 2));
     } else if (mode === "claim") {
       const [, , , linkPda, secretFragment, recipientAddress, extraSecret] = process.argv;
       if (!linkPda || !secretFragment || !recipientAddress) {
-        console.error("Usage: create-and-claim.ts claim <linkPda> <secretFragment> <recipientPubkey> [secretB_or_pin]");
+        console.error("Usage: create-and-claim.ts claim <linkPda> <secretFragment> <recipientPubkey> [secretB]");
         process.exit(1);
       }
       const is2c = secretFragment.startsWith("2c.");
@@ -291,7 +273,6 @@ if (require.main === module) {
         linkPda,
         secretFragment,
         secretB: is2c ? extraSecret || null : null,
-        pin: !is2c ? extraSecret || null : null,
         recipientAddress,
       });
       console.log(JSON.stringify(res, null, 2));

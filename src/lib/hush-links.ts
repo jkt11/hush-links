@@ -39,8 +39,19 @@ export const TREASURY_PUBKEY = new PublicKey(
   process.env.NEXT_PUBLIC_TREASURY_PUBKEY || "7h5NXsyuvGGYA43X64hddfAxhBFCrxmEgjxHGBpDE7hP"
 );
 
+export const MAINNET_USDC_MINT = new PublicKey(
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+);
+
 export const DEVNET_USDC_MINT = new PublicKey(
   process.env.NEXT_PUBLIC_DEVNET_USDC_MINT || "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+);
+
+export const USDC_MINT = new PublicKey(
+  process.env.NEXT_PUBLIC_USDC_MINT ||
+    (getClusterLabel() === "mainnet-beta"
+      ? MAINNET_USDC_MINT.toBase58()
+      : DEVNET_USDC_MINT.toBase58())
 );
 
 export const RPC_URL =
@@ -277,15 +288,32 @@ export function formatAssetAmount(raw: bigint, asset: AssetKind): string {
   return frac ? `${whole}.${frac}` : `${whole}`;
 }
 
+const MAX_U64 = BigInt("18446744073709551615");
+
 export function parseAssetAmount(input: string, asset: AssetKind): bigint {
   const clean = input.trim();
-  if (!clean || Number.isNaN(Number(clean)) || Number(clean) <= 0) {
-    return BigInt(0);
+  if (!/^(?:\d+)(?:\.\d+)?$/.test(clean)) {
+    throw new Error(`Invalid ${asset} amount format: "${input}"`);
   }
   const decimals = asset === "SOL" ? 9 : 6;
-  const [wholePart, fracPart = ""] = clean.split(".");
-  const paddedFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
-  return BigInt(wholePart || "0") * BigInt(10 ** decimals) + BigInt(paddedFrac);
+  const parts = clean.split(".");
+  if (parts.length > 2) {
+    throw new Error(`Invalid ${asset} decimal format: "${input}"`);
+  }
+  const wholePart = parts[0];
+  const fracPart = parts[1] ?? "";
+  if (fracPart.length > decimals) {
+    throw new Error(
+      `${asset} supports at most ${decimals} decimal places (got ${fracPart.length} in "${input}")`
+    );
+  }
+  const scale = BigInt(10) ** BigInt(decimals);
+  const paddedFrac = fracPart.padEnd(decimals, "0");
+  const raw = BigInt(wholePart) * scale + BigInt(paddedFrac || "0");
+  if (raw <= BigInt(0) || raw > MAX_U64) {
+    throw new Error(`${asset} amount out of valid range: "${input}"`);
+  }
+  return raw;
 }
 
 export async function fetchHushLink(

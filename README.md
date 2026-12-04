@@ -47,7 +47,7 @@ console.log("Secret B:", created.secretB);
 
 ## Repository Layout
 
-- `contracts/programs/hush_links`: Anchor program for SOL and SPL link creation, Ed25519 claim verification, fee splits, expiry, and cancellation.
+- `contracts/programs/hush_links`: Anchor program for SOL and SPL link creation, Ed25519 claim signing, fee splits, expiry, and cancellation.
 - `contracts/tests/hush_links.ts`: Anchor integration tests.
 - `src/lib/hush-links.ts`: TypeScript SDK for secret generation, `HKDF-SHA256` two-channel derivation, PDA derivation, instruction builders, and `createHushLink()`.
 - `src/app/api/claim/route.ts`: Fee-payer relayer with discriminator checks, `ComputeBudget` caps, SPL mint allowlisting, rate limits, and simulation.

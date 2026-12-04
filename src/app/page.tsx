@@ -57,7 +57,13 @@ export default function HomePage() {
     mode: LinkSecurityMode;
   } | null>(null);
 
-  const parsedAmount = useMemo(() => parseAssetAmount(amountInput, asset), [amountInput, asset]);
+  const parsedAmount = useMemo(() => {
+    try {
+      return parseAssetAmount(amountInput, asset);
+    } catch {
+      return BigInt(0);
+    }
+  }, [amountInput, asset]);
   const { fee, net } = useMemo(() => calculateProtocolFee(parsedAmount, asset), [parsedAmount, asset]);
   const minAmount = asset === "SOL" ? BigInt(10_000_000) : BigInt(1_000_000);
 
