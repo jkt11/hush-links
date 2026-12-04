@@ -1,6 +1,16 @@
-export function getClusterLabel(): string {
-  const raw = (process.env.NEXT_PUBLIC_SOLANA_CLUSTER || "devnet").toLowerCase();
-  return raw.includes("mainnet") ? "mainnet-beta" : "devnet";
+export type SolanaCluster = "devnet" | "mainnet-beta";
+
+export function getClusterLabel(): SolanaCluster {
+  const raw = process.env.NEXT_PUBLIC_SOLANA_CLUSTER?.trim().toLowerCase();
+  if (!raw) {
+    return "devnet";
+  }
+  if (raw === "devnet" || raw === "mainnet-beta") {
+    return raw;
+  }
+  throw new Error(
+    `Unsupported NEXT_PUBLIC_SOLANA_CLUSTER value "${process.env.NEXT_PUBLIC_SOLANA_CLUSTER}". Expected "devnet" or "mainnet-beta".`
+  );
 }
 
 export function getExplorerTxUrl(signature: string): string {
