@@ -28,7 +28,6 @@ test("persists rate-limit counters across SQLite re-opens", () => {
   );
   g1.close();
 
-  // Reopen database to verify persistence across process restarts
   const g2 = new SolanaRelayerGuard({
     dbPath,
     dailySpendCapLamports: BigInt(100_000_000),
@@ -38,7 +37,6 @@ test("persists rate-limit counters across SQLite re-opens", () => {
     g2.consumeRateLimit({ bucketKey: "ip:1.2.3.4", limit: 2, windowMs: 60_000 }, now + 2000).allowed,
     false
   );
-  // Window expiration resets counter
   assert.equal(
     g2.consumeRateLimit({ bucketKey: "ip:1.2.3.4", limit: 2, windowMs: 60_000 }, now + 61_000).allowed,
     true
@@ -67,74 +65,53 @@ test("enforces in-flight reservation and terminal settlement lock", () => {
   guard.close();
 });
 
-test("enforces float floor, 24h budget reservation, and post-tx reconciliation", () => {
+test("accounts for active reservations in float floor and keeps uncertain spend locked", () => {
   const guard = new SolanaRelayerGuard({
     dbPath: ":memory:",
-    dailySpendCapLamports: BigInt(5_000_000),
+    dailySpendCapLamports: BigInt(20_000_000),
     minFloatLamports: BigInt(50_000_000),
+    reservationTtlMs: 30_000,
   });
 
-  // Rejects when float would drop below minFloatLamports
-  const lowFloat = guard.reserveSpendBudget({
-    reservationId: "res_low",
-    resourceId: "pda_1",
-    estimatedLamports: BigInt(2_100_000),
-    currentBalanceLamports: BigInt(51_000_000),
-    nowMs: 10_000,
-  });
-  assert.equal(lowFloat.allowed, false);
-
-  // Reserves two concurrent SPL claims (4.2M lamports total <= 5.0M cap)
+  // Balance is 53,500,000; min float is 50,000,000 -> only 3,500,000 headroom
   const r1 = guard.reserveSpendBudget({
     reservationId: "res_1",
     resourceId: "pda_1",
     estimatedLamports: BigInt(2_100_000),
-    currentBalanceLamports: BigInt(200_000_000),
+    currentBalanceLamports: BigInt(53_500_000),
     nowMs: 10_000,
   });
+  assert.equal(r1.allowed, true);
+
+  // Second concurrent SPL claim would push balance down to 49,300,000 (< 50,000,000 floor)
   const r2 = guard.reserveSpendBudget({
     reservationId: "res_2",
     resourceId: "pda_2",
     estimatedLamports: BigInt(2_100_000),
-    currentBalanceLamports: BigInt(200_000_000),
+    currentBalanceLamports: BigInt(53_500_000),
     nowMs: 10_500,
   });
-  assert.equal(r1.allowed, true);
-  assert.equal(r2.allowed, true);
+  assert.equal(r2.allowed, false);
 
-  // Third concurrent SPL claim exceeds 5.0M daily cap while r1/r2 are reserved
-  const r3 = guard.reserveSpendBudget({
+  // Simulate uncertain broadcast past initial 30s TTL
+  guard.extendSpendReconciliationLock("res_1", 120_000, 11_000);
+  const pastInitialTtl = guard.reserveSpendBudget({
     reservationId: "res_3",
     resourceId: "pda_3",
     estimatedLamports: BigInt(2_100_000),
-    currentBalanceLamports: BigInt(200_000_000),
-    nowMs: 11_000,
+    currentBalanceLamports: BigInt(53_500_000),
+    nowMs: 45_000,
   });
-  assert.equal(r3.allowed, false);
+  assert.equal(pastInitialTtl.allowed, false);
 
-  // Reconcile actual net spend from preBalances/postBalances (ATA rent minus closed vault rent)
+  // Reconcile actual net spend from preBalances/postBalances
   const actualNet = extractNetRelayerLamportSpend({
     accountKeys: [{ toBase58: () => "relayer_pk" }, { toBase58: () => "other_pk" }],
     feePayerBase58: "relayer_pk",
-    preBalances: [200_000_000, 0],
-    postBalances: [199_150_000, 0],
+    preBalances: [53_500_000, 0],
+    postBalances: [52_650_000, 0],
   });
-  assert.equal(actualSpendCheck(actualNet), BigInt(850_000));
-  guard.reconcileSpend("res_1", actualNet, 12_000);
-
-  // Now r3 fits within the 5.0M daily cap (850k + 2.1M + 2.1M = 5.05M -> still over; release r2 -> fits)
-  guard.releaseSpendReservation("res_2", 12_500);
-  const r3Retry = guard.reserveSpendBudget({
-    reservationId: "res_3",
-    resourceId: "pda_3",
-    estimatedLamports: BigInt(2_100_000),
-    currentBalanceLamports: BigInt(200_000_000),
-    nowMs: 13_000,
-  });
-  assert.equal(r3Retry.allowed, true);
+  assert.equal(actualNet, BigInt(850_000));
+  guard.reconcileSpend("res_1", actualNet, 46_000);
   guard.close();
 });
-
-function actualSpendCheck(v: bigint): bigint {
-  return v;
-}

@@ -43,7 +43,6 @@ const DAILY_SPEND_CAP_LAMPORTS = BigInt(
   process.env.RELAYER_MAX_DAILY_SPEND_LAMPORTS || "100000000" // 0.10 SOL
 );
 
-// Worst-case sponsorship estimates before confirmation reconciliation
 const ESTIMATED_SOL_CLAIM_LAMPORTS = BigInt(20_000);
 const ESTIMATED_SPL_CLAIM_LAMPORTS = BigInt(2_100_000);
 
@@ -98,9 +97,6 @@ function getClientIp(req: NextRequest): string {
 }
 
 function decodeRelayerFeeArg(data: Buffer): bigint | null {
-  // Layout after 8-byte instruction discriminator: Borsh Option<u64>
-  // - 9 bytes total: [0x00] => None (0)
-  // - 17 bytes total: [0x01, ...8-byte little-endian u64] => Some(fee)
   if (data.length === 9 && data[8] === 0) {
     return BigInt(0);
   }
@@ -116,14 +112,14 @@ export async function GET() {
     const guard = getGuard();
     const connection = new Connection(RPC_URL, "confirmed");
     const balance = BigInt(await connection.getBalance(relayer.publicKey));
-    const health = guard.getRelayerHealth(balance);
+    const available = guard.isAvailable(balance);
 
     return NextResponse.json({
+      available,
       feePayer: relayer.publicKey.toBase58(),
       programId: PROGRAM_ID.toBase58(),
       cluster: CLUSTER,
       relayerSplFee: RELAYER_SPL_FEE.toString(),
-      health,
     });
   } catch (err) {
     console.error("Relayer health/keypair load error:", err);
@@ -137,7 +133,6 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const guard = getGuard();
 
-  // 1. Global circuit breaker (120 / min) & per-IP rate limit (15 / 10 min)
   const globalLimit = guard.consumeRateLimit({
     bucketKey: "global:claim",
     limit: 120,
@@ -306,7 +301,6 @@ export async function POST(req: NextRequest) {
 
     const linkPdaBase58 = linkPda.toBase58();
 
-    // 2. Per-link rate limit keyed by canonical Hush Link PDA (5 / 10 min)
     const linkLimit = guard.consumeRateLimit({
       bucketKey: `link:${linkPdaBase58}`,
       limit: 5,
@@ -319,7 +313,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Check local settled cache + on-chain escrow account before reserving resources
     const localSettled = guard.isClaimSettled(linkPdaBase58);
     if (localSettled.settled) {
       return NextResponse.json(
@@ -337,7 +330,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Atomically reserve the Hush Link PDA in-flight
     const reservation = guard.reserveClaim(linkPdaBase58);
     if (reservation.status === "already_settled") {
       return NextResponse.json(
@@ -353,7 +345,6 @@ export async function POST(req: NextRequest) {
     }
     reservedLinkPda = linkPdaBase58;
 
-    // 5. Reserve worst-case spend against relayer float floor & 24h budget
     const currentBalance = BigInt(await connection.getBalance(relayer.publicKey));
     const estimatedLamports = isSplClaimTx
       ? ESTIMATED_SPL_CLAIM_LAMPORTS
@@ -376,7 +367,6 @@ export async function POST(req: NextRequest) {
     }
     spendReservationId = candidateSpendId;
 
-    // 6. Sign with relayer feePayer & verify all signatures
     tx.partialSign(relayer);
 
     if (!tx.verifySignatures()) {
@@ -390,7 +380,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 7. Simulate before broadcast
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
       guard.releaseSpendReservation(spendReservationId);
@@ -411,7 +400,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 8. Broadcast & confirm
     const rawTx = tx.serialize();
     broadcastAttempted = true;
     const signature = await connection.sendRawTransaction(rawTx, {
@@ -421,7 +409,6 @@ export async function POST(req: NextRequest) {
 
     await connection.confirmTransaction(signature, "confirmed");
 
-    // 9. Reconcile actual net lamport spend from transaction metadata & mark settled
     let actualSpend = estimatedLamports;
     try {
       const confirmedTx = await connection.getTransaction(signature, {
@@ -439,7 +426,7 @@ export async function POST(req: NextRequest) {
         });
       }
     } catch {
-      // Retain conservative estimatedSpend if metadata lookup lags
+      // Retain conservative estimatedLamports if metadata lookup lags
     }
 
     guard.reconcileSpend(spendReservationId, actualSpend);
@@ -453,9 +440,13 @@ export async function POST(req: NextRequest) {
       explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterQuery}`,
     });
   } catch (err: unknown) {
-    if (broadcastAttempted && reservedLinkPda) {
-      // Do not immediately release if broadcast was attempted; confirmation may have timed out
-      guard.extendClaimReconciliationLock(reservedLinkPda, 120_000);
+    if (broadcastAttempted) {
+      if (reservedLinkPda) {
+        guard.extendClaimReconciliationLock(reservedLinkPda, 120_000);
+      }
+      if (spendReservationId) {
+        guard.extendSpendReconciliationLock(spendReservationId, 120_000);
+      }
     } else {
       if (spendReservationId) {
         guard.releaseSpendReservation(spendReservationId);

@@ -73,7 +73,7 @@ export class SolanaRelayerGuard {
       CREATE TABLE IF NOT EXISTS spend_ledger (
         reservation_id TEXT PRIMARY KEY,
         resource_id TEXT NOT NULL,
-        state TEXT NOT NULL, -- 'reserved' | 'reconciled' | 'released'
+        state TEXT NOT NULL, -- 'reserved' | 'reconciling' | 'reconciled' | 'released'
         reserved_lamports TEXT NOT NULL,
         actual_lamports TEXT NOT NULL DEFAULT '0',
         expires_at_ms INTEGER NOT NULL,
@@ -83,6 +83,9 @@ export class SolanaRelayerGuard {
 
       CREATE INDEX IF NOT EXISTS idx_spend_ledger_created
         ON spend_ledger(created_at_ms);
+
+      CREATE INDEX IF NOT EXISTS idx_spend_ledger_state
+        ON spend_ledger(state);
     `);
   }
 
@@ -234,13 +237,35 @@ export class SolanaRelayerGuard {
     });
   }
 
+  private getActiveReservedLamports(nowMs: number): bigint {
+    const rows = this.db
+      .prepare(
+        `SELECT state, reserved_lamports, expires_at_ms
+         FROM spend_ledger
+         WHERE state IN ('reserved', 'reconciling')`
+      )
+      .all() as Array<{
+      state: string;
+      reserved_lamports: string;
+      expires_at_ms: number;
+    }>;
+
+    let total = BigInt(0);
+    for (const row of rows) {
+      if (row.state === "reconciling" || row.expires_at_ms > nowMs) {
+        total += BigInt(row.reserved_lamports);
+      }
+    }
+    return total;
+  }
+
   private getRolling24hCommittedLamports(nowMs: number): bigint {
     const cutoffMs = nowMs - 86_400_000;
     const rows = this.db
       .prepare(
         `SELECT state, reserved_lamports, actual_lamports, expires_at_ms
          FROM spend_ledger
-         WHERE created_at_ms >= ? AND state IN ('reserved', 'reconciled')`
+         WHERE created_at_ms >= ? AND state IN ('reserved', 'reconciling', 'reconciled')`
       )
       .all(cutoffMs) as Array<{
       state: string;
@@ -253,7 +278,7 @@ export class SolanaRelayerGuard {
     for (const row of rows) {
       if (row.state === "reconciled") {
         total += BigInt(row.actual_lamports);
-      } else if (row.state === "reserved" && row.expires_at_ms > nowMs) {
+      } else if (row.state === "reconciling" || row.expires_at_ms > nowMs) {
         total += BigInt(row.reserved_lamports);
       }
     }
@@ -269,15 +294,18 @@ export class SolanaRelayerGuard {
   }): SpendReservationResult {
     const nowMs = params.nowMs ?? Date.now();
     return this.withImmediateTx(() => {
+      const activeReservedLamports = this.getActiveReservedLamports(nowMs);
       const dailyUsedLamports = this.getRolling24hCommittedLamports(nowMs);
 
       if (
-        params.currentBalanceLamports - params.estimatedLamports <
+        params.currentBalanceLamports -
+          activeReservedLamports -
+          params.estimatedLamports <
         this.minFloatLamports
       ) {
         return {
           allowed: false,
-          reason: "Relayer SOL float below safety threshold",
+          reason: "Relayer SOL float below safety threshold after active reservations",
           dailyUsedLamports,
           dailyCapLamports: this.dailySpendCapLamports,
         };
@@ -317,6 +345,22 @@ export class SolanaRelayerGuard {
     });
   }
 
+  extendSpendReconciliationLock(
+    reservationId: string,
+    holdMs = 120_000,
+    nowMs = Date.now()
+  ): void {
+    this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE spend_ledger
+           SET state = 'reconciling', expires_at_ms = ?, updated_at_ms = ?
+           WHERE reservation_id = ? AND state IN ('reserved', 'reconciling')`
+        )
+        .run(nowMs + holdMs, nowMs, reservationId);
+    });
+  }
+
   reconcileSpend(
     reservationId: string,
     actualNetLamports: bigint,
@@ -340,30 +384,19 @@ export class SolanaRelayerGuard {
         .prepare(
           `UPDATE spend_ledger
            SET state = 'released', actual_lamports = '0', updated_at_ms = ?
-           WHERE reservation_id = ? AND state = 'reserved'`
+           WHERE reservation_id = ? AND state IN ('reserved', 'reconciling')`
         )
         .run(nowMs, reservationId);
     });
   }
 
-  getRelayerHealth(currentBalanceLamports: bigint, nowMs = Date.now()) {
+  isAvailable(currentBalanceLamports: bigint, nowMs = Date.now()): boolean {
+    const activeReservedLamports = this.getActiveReservedLamports(nowMs);
     const dailyUsedLamports = this.getRolling24hCommittedLamports(nowMs);
-    const settledRow = this.db
-      .prepare(
-        "SELECT COUNT(*) as count FROM claim_reservations WHERE state = 'settled'"
-      )
-      .get() as { count: number };
-
-    return {
-      healthy:
-        currentBalanceLamports >= this.minFloatLamports &&
-        dailyUsedLamports < this.dailySpendCapLamports,
-      balanceLamports: currentBalanceLamports.toString(),
-      minFloatLamports: this.minFloatLamports.toString(),
-      dailyUsedLamports: dailyUsedLamports.toString(),
-      dailyCapLamports: this.dailySpendCapLamports.toString(),
-      settledCount: settledRow.count,
-    };
+    return (
+      currentBalanceLamports - activeReservedLamports >= this.minFloatLamports &&
+      dailyUsedLamports < this.dailySpendCapLamports
+    );
   }
 
   close(): void {
