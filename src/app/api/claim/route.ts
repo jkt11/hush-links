@@ -163,9 +163,18 @@ export async function POST(req: NextRequest) {
   let broadcastAttempted = false;
 
   try {
-    const body = await req.json();
-    const txBase64 = body?.transaction;
-    if (!txBase64 || typeof txBase64 !== "string" || txBase64.length > 4096) {
+    let tx: Transaction;
+    try {
+      const body = await req.json();
+      const txBase64 = body?.transaction;
+      if (!txBase64 || typeof txBase64 !== "string" || txBase64.length > 4096) {
+        return NextResponse.json(
+          { error: "Invalid serialized transaction" },
+          { status: 400 }
+        );
+      }
+      tx = Transaction.from(Buffer.from(txBase64, "base64"));
+    } catch {
       return NextResponse.json(
         { error: "Invalid serialized transaction" },
         { status: 400 }
@@ -173,8 +182,6 @@ export async function POST(req: NextRequest) {
     }
 
     const relayer = getRelayerKeypair();
-    const txBuffer = Buffer.from(txBase64, "base64");
-    const tx = Transaction.from(txBuffer);
 
     if (!tx.feePayer || !tx.feePayer.equals(relayer.publicKey)) {
       return NextResponse.json(
