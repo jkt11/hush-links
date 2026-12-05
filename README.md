@@ -65,7 +65,8 @@ const created = await client.create({
 
 try {
   const claimed = await client.claim({
-    linkUrl: created.url,
+    claimUrl: created.claimUrl,
+    recipient: recipientPublicKey,
     secretB: created.secretB,
   });
   console.log("Claimed signature:", claimed.signature);
