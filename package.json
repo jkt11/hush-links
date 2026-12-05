@@ -20,7 +20,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "tsc --ignoreConfig --types node src/lib/solana-relayer-guard/guard.test.ts --outDir /tmp/guard-test --module commonjs --target ES2022 --esModuleInterop --skipLibCheck && node --test /tmp/guard-test/guard.test.js"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
