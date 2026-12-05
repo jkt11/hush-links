@@ -739,7 +739,44 @@ export interface ClaimHushLinkInput {
   recipient: PublicKey | string;
   secretB?: string;
   relayerUrl?: string;
+  relayerTimeoutMs?: number;
   feePayerSigner?: LinkSigner;
+}
+
+async function fetchRelayerJson<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 15_000
+): Promise<{ ok: boolean; status: number; data: T }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`Relayer request timed out after ${timeoutMs}ms`);
+    }
+    const detail = err instanceof Error ? err.message : "Network error";
+    throw new Error(`Relayer network request failed: ${detail}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text();
+  if (!rawText) {
+    throw new Error(`Relayer returned empty response (HTTP ${res.status})`);
+  }
+
+  let parsed: T;
+  try {
+    parsed = JSON.parse(rawText) as T;
+  } catch {
+    const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 120);
+    throw new Error(`Relayer returned non-JSON response (HTTP ${res.status}): ${snippet}`);
+  }
+
+  return { ok: res.ok, status: res.status, data: parsed };
 }
 
 export interface ClaimHushLinkResult {
@@ -849,16 +886,17 @@ export async function claimHushLink(
         (typeof window !== "undefined" ? "/api/claim" : "https://hushsend.site/api/claim")
       ).replace(/\/+$/, "");
 
-      const metaRes = await fetch(relayerEndpoint);
-      const meta = (await metaRes.json()) as {
+      const metaRes = await fetchRelayerJson<{
         available?: boolean;
         feePayer?: string;
         error?: string;
-      };
-      if (!metaRes.ok || !meta.available || !meta.feePayer) {
-        throw new Error(meta.error || "Gasless relayer is currently unavailable");
+      }>(relayerEndpoint, undefined, input.relayerTimeoutMs);
+      if (!metaRes.ok || !metaRes.data.available || !metaRes.data.feePayer) {
+        throw new Error(
+          metaRes.data.error || `Gasless relayer unavailable (HTTP ${metaRes.status})`
+        );
       }
-      feePayer = new PublicKey(meta.feePayer);
+      feePayer = new PublicKey(metaRes.data.feePayer);
     } else {
       feePayer = input.feePayerSigner!.publicKey;
     }
@@ -896,19 +934,24 @@ export async function claimHushLink(
         tx.serialize({ requireAllSignatures: false, verifySignatures: false })
       ).toString("base64");
 
-      const claimRes = await fetch(relayerEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transaction: serialized }),
-      });
-      const claimData = (await claimRes.json()) as {
+      const claimRes = await fetchRelayerJson<{
         signature?: string;
         error?: string;
-      };
-      if (!claimRes.ok || !claimData.signature) {
-        throw new Error(claimData.error || "Gasless relayer claim failed");
+      }>(
+        relayerEndpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transaction: serialized }),
+        },
+        input.relayerTimeoutMs
+      );
+      if (!claimRes.ok || !claimRes.data.signature) {
+        throw new Error(
+          claimRes.data.error || `Gasless relayer claim failed (HTTP ${claimRes.status})`
+        );
       }
-      signature = claimData.signature;
+      signature = claimRes.data.signature;
     } else if (input.feePayerSigner!.signTransaction) {
       const signed = await input.feePayerSigner!.signTransaction(tx);
       signature = await connection.sendRawTransaction(signed.serialize(), {
@@ -1008,5 +1051,78 @@ export async function recallHushLink(
     amount: link.amount,
     signature,
     explorerUrl: getExplorerTxUrl(signature),
+  };
+}
+
+export interface HushClientConfig {
+  connection?: Connection;
+  signer?: LinkSigner;
+  relayerUrl?: string;
+  relayerTimeoutMs?: number;
+  baseUrl?: string;
+}
+
+export function createHushClient(config: HushClientConfig = {}) {
+  const connection = config.connection || new Connection(RPC_URL, "confirmed");
+
+  return {
+    connection,
+    async create(
+      input: Omit<CreateHushLinkInput, "connection" | "signer" | "baseUrl"> & {
+        signer?: LinkSigner;
+        baseUrl?: string;
+      }
+    ): Promise<CreateHushLinkResult> {
+      const signer = input.signer || config.signer;
+      if (!signer) {
+        throw new Error("create() requires a signer on HushClient or in call input");
+      }
+      return createHushLink({
+        ...input,
+        connection,
+        signer,
+        baseUrl: input.baseUrl ?? config.baseUrl,
+      });
+    },
+    async claim(
+      input: Omit<ClaimHushLinkInput, "connection">
+    ): Promise<ClaimHushLinkResult> {
+      return claimHushLink({
+        ...input,
+        connection,
+        relayerUrl: input.relayerUrl ?? config.relayerUrl,
+        relayerTimeoutMs: input.relayerTimeoutMs ?? config.relayerTimeoutMs,
+      });
+    },
+    async recall(
+      input: Omit<RecallHushLinkInput, "connection" | "signer"> & {
+        signer?: LinkSigner;
+      }
+    ): Promise<RecallHushLinkResult> {
+      const signer = input.signer || config.signer;
+      if (!signer) {
+        throw new Error("recall() requires a signer on HushClient or in call input");
+      }
+      return recallHushLink({
+        ...input,
+        connection,
+        signer,
+      });
+    },
+    async status(linkOrPda: string | PublicKey): Promise<DecodedHushLink | null> {
+      if (linkOrPda instanceof PublicKey) {
+        return fetchHushLink(connection, linkOrPda);
+      }
+      if (linkOrPda.startsWith("http://") || linkOrPda.startsWith("https://")) {
+        const parsed = new URL(linkOrPda);
+        const parts = parsed.pathname.split("/").filter(Boolean);
+        const pdaStr = parts[parts.length - 1];
+        if (!pdaStr) {
+          throw new Error("Could not extract link PDA from URL");
+        }
+        return fetchHushLink(connection, new PublicKey(pdaStr));
+      }
+      return fetchHushLink(connection, new PublicKey(linkOrPda));
+    },
   };
 }
