@@ -733,6 +733,30 @@ export function buildCancelSplLinkIx(params: {
   });
 }
 
+export type HushRelayerErrorCode =
+  | "TIMEOUT_BEFORE_SUBMIT"
+  | "SUBMISSION_OUTCOME_UNKNOWN"
+  | "RELAYER_REJECTED"
+  | "INVALID_RELAYER_RESPONSE";
+
+export class HushRelayerError extends Error {
+  readonly code: HushRelayerErrorCode;
+  readonly linkPda?: string;
+  readonly status?: number;
+
+  constructor(
+    code: HushRelayerErrorCode,
+    message: string,
+    opts?: { linkPda?: string; status?: number }
+  ) {
+    super(message);
+    this.name = "HushRelayerError";
+    this.code = code;
+    this.linkPda = opts?.linkPda;
+    this.status = opts?.status;
+  }
+}
+
 export interface ClaimHushLinkInput {
   connection?: Connection;
   claimUrl: string;
@@ -740,32 +764,73 @@ export interface ClaimHushLinkInput {
   secretB?: string;
   relayerUrl?: string;
   relayerTimeoutMs?: number;
+  signal?: AbortSignal;
   feePayerSigner?: LinkSigner;
 }
 
 async function fetchRelayerJson<T>(
   url: string,
   init?: RequestInit,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  externalSignal?: AbortSignal
 ): Promise<{ ok: boolean; status: number; data: T }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
-  try {
-    res = await fetch(url, { ...init, signal: controller.signal });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`Relayer request timed out after ${timeoutMs}ms`);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
-    const detail = err instanceof Error ? err.message : "Network error";
-    throw new Error(`Relayer network request failed: ${detail}`);
-  } finally {
-    clearTimeout(timer);
   }
 
-  const rawText = await res.text();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response;
+  let rawText: string;
+  try {
+    res = await fetch(url, { ...init, signal: controller.signal });
+    rawText = await res.text();
+  } catch (err: unknown) {
+    const isPost = (init?.method || "GET").toUpperCase() === "POST";
+    const code: HushRelayerErrorCode = isPost
+      ? "SUBMISSION_OUTCOME_UNKNOWN"
+      : "TIMEOUT_BEFORE_SUBMIT";
+    if (timedOut) {
+      throw new HushRelayerError(
+        code,
+        isPost
+          ? `Relayer POST timed out after ${timeoutMs}ms; transaction may have been broadcast. Check link PDA status before retrying.`
+          : `Relayer metadata request timed out after ${timeoutMs}ms`
+      );
+    }
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new HushRelayerError(code, "Relayer request aborted by caller");
+    }
+    const detail = err instanceof Error ? err.message : "Network error";
+    throw new HushRelayerError(
+      code,
+      isPost
+        ? `Relayer POST connection interrupted (${detail}); transaction outcome unknown. Check link PDA status before retrying.`
+        : `Relayer network request failed: ${detail}`
+    );
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
   if (!rawText) {
-    throw new Error(`Relayer returned empty response (HTTP ${res.status})`);
+    throw new HushRelayerError(
+      "INVALID_RELAYER_RESPONSE",
+      `Relayer returned empty response (HTTP ${res.status})`,
+      { status: res.status }
+    );
   }
 
   let parsed: T;
@@ -773,7 +838,11 @@ async function fetchRelayerJson<T>(
     parsed = JSON.parse(rawText) as T;
   } catch {
     const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 120);
-    throw new Error(`Relayer returned non-JSON response (HTTP ${res.status}): ${snippet}`);
+    throw new HushRelayerError(
+      "INVALID_RELAYER_RESPONSE",
+      `Relayer returned non-JSON response (HTTP ${res.status}): ${snippet}`,
+      { status: res.status }
+    );
   }
 
   return { ok: res.ok, status: res.status, data: parsed };
@@ -890,10 +959,12 @@ export async function claimHushLink(
         available?: boolean;
         feePayer?: string;
         error?: string;
-      }>(relayerEndpoint, undefined, input.relayerTimeoutMs);
+      }>(relayerEndpoint, undefined, input.relayerTimeoutMs, input.signal);
       if (!metaRes.ok || !metaRes.data.available || !metaRes.data.feePayer) {
-        throw new Error(
-          metaRes.data.error || `Gasless relayer unavailable (HTTP ${metaRes.status})`
+        throw new HushRelayerError(
+          "RELAYER_REJECTED",
+          metaRes.data.error || `Gasless relayer unavailable (HTTP ${metaRes.status})`,
+          { linkPda: linkPda.toBase58(), status: metaRes.status }
         );
       }
       feePayer = new PublicKey(metaRes.data.feePayer);
@@ -934,21 +1005,52 @@ export async function claimHushLink(
         tx.serialize({ requireAllSignatures: false, verifySignatures: false })
       ).toString("base64");
 
-      const claimRes = await fetchRelayerJson<{
-        signature?: string;
-        error?: string;
-      }>(
-        relayerEndpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transaction: serialized }),
-        },
-        input.relayerTimeoutMs
-      );
+      let claimRes: {
+        ok: boolean;
+        status: number;
+        data: { signature?: string; error?: string };
+      };
+      try {
+        claimRes = await fetchRelayerJson<{
+          signature?: string;
+          error?: string;
+        }>(
+          relayerEndpoint,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ transaction: serialized }),
+          },
+          input.relayerTimeoutMs,
+          input.signal
+        );
+      } catch (err: unknown) {
+        if (err instanceof HushRelayerError) {
+          if (err.code === "SUBMISSION_OUTCOME_UNKNOWN") {
+            const postCheck = await fetchHushLink(connection, linkPda).catch(() => link);
+            if (!postCheck) {
+              return {
+                linkPda: linkPda.toBase58(),
+                asset: link.asset,
+                amount: link.amount,
+                signature: "",
+                explorerUrl: getExplorerTxUrl("").replace("/tx/", "/address/") + linkPda.toBase58(),
+                gasless: true,
+              };
+            }
+          }
+          throw new HushRelayerError(err.code, err.message, {
+            linkPda: linkPda.toBase58(),
+            status: err.status,
+          });
+        }
+        throw err;
+      }
       if (!claimRes.ok || !claimRes.data.signature) {
-        throw new Error(
-          claimRes.data.error || `Gasless relayer claim failed (HTTP ${claimRes.status})`
+        throw new HushRelayerError(
+          "RELAYER_REJECTED",
+          claimRes.data.error || `Gasless relayer claim failed (HTTP ${claimRes.status})`,
+          { linkPda: linkPda.toBase58(), status: claimRes.status }
         );
       }
       signature = claimRes.data.signature;
@@ -1056,6 +1158,7 @@ export async function recallHushLink(
 
 export interface HushClientConfig {
   connection?: Connection;
+  rpcUrl?: string;
   signer?: LinkSigner;
   relayerUrl?: string;
   relayerTimeoutMs?: number;
@@ -1063,7 +1166,8 @@ export interface HushClientConfig {
 }
 
 export function createHushClient(config: HushClientConfig = {}) {
-  const connection = config.connection || new Connection(RPC_URL, "confirmed");
+  const connection =
+    config.connection || new Connection(config.rpcUrl || RPC_URL, "confirmed");
 
   return {
     connection,
