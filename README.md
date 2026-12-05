@@ -1,62 +1,53 @@
 # HushSend (`hush-links`)
 
-Non-custodial Pay-by-Link escrow on Solana. Send SOL or USDC to a claim link without needing the recipient wallet address up front. Recipients claim with zero gas via `/api/claim`.
+Open-source (MIT) non-custodial escrow payout infrastructure on Solana.
 
+HushSend lets applications, payout operators, and AI agents send SOL or USDC via shareable links or pasteable Claim Codes without needing the recipient wallet address upfront. Recipients claim gaslessly (with 0 SOL for network fees) via `/api/claim` into any Solana wallet or compatible exchange deposit address, and senders can recall unclaimed funds at any time.
+
+- **Live Devnet Reference App:** https://hushsend.site
 - **Devnet Program ID:** `TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak`
 - **Fee Model:** `0.30%` on claim (`0.00005 SOL` or `$0.05 USDC` floor). Creation and recall are free (`0%`).
 - **License:** MIT
 
+---
+
+## Why HushSend
+
+Distributing payouts, rewards, or agent bounties on Solana still hits friction at the last mile:
+1. **Unknown recipient addresses:** Senders often have a handle, session, or agent task ID rather than a Solana public key.
+2. **Gas barrier for new recipients:** Receiving USDC into a fresh wallet fails when the recipient holds 0 SOL for rent or transaction fees.
+3. **Link click hesitation:** Many users and automated workflows avoid clicking raw URLs in direct messages and prefer pasteable Claim Codes.
+
+HushSend solves all three with a non-custodial Anchor escrow vault, client-side ephemeral claim keys, two-channel Claim Codes, and a guarded gasless relayer.
+
+---
+
 ## How It Works
 
 1. **Escrow Creation:** Sender generates an ephemeral Ed25519 claim keypair, derives the PDA from `["hush_link", claim_pubkey]`, and locks SOL or SPL tokens in one transaction.
-2. **Client-Side Secret:** The secret stays in the URL `#fragment` and never hits the server.
-3. **Two Key Modes:** Standard (`#<secret>`) or Two-Channel (`#2c.<secretA>` + `Secret B` combined via `HKDF-SHA256`).
-4. **Gasless Settlement:** Recipient signs with `claim_authority` and submits to `/api/claim`.
-5. **Recall & Expiry:** Unclaimed links close via `/recall` or after `expires_at`, returning funds and rent to the maker.
+2. **Client-Side Secret:** The secret stays strictly in the URL `#fragment`, which browsers never transmit to HTTP servers.
+3. **Two Key Modes:** Standard (`#<secret>`) or Two-Channel (`#2c.<secretA>` + `Secret B` combined client-side via `HKDF-SHA256`).
+4. **Gasless Settlement:** Recipient signs with `claim_authority` and submits to `/api/claim` with zero SOL required.
+5. **Recall & Expiry:** Unclaimed links close via `/recall` or after `expires_at`, returning 100% of locked funds and account rent to the maker.
 
-## TypeScript SDK Example (`src/lib/hush-links.ts`)
+---
 
-```ts
-import { Connection, Keypair, Transaction } from "@solana/web3.js";
-import { createHushLink, RPC_URL, type LinkSigner } from "./src/lib/hush-links";
+## TypeScript SDK Quickstart (`src/lib/hush-links.ts`)
 
-const connection = new Connection(RPC_URL, "confirmed");
-const keypair = Keypair.generate();
+Use `createHushLink()` with a `LinkSigner` (`publicKey` and `signTransaction`) to create a standard or `two_channel` link/code (`asset`, `amount`, `ttlSeconds`, `mode`, `baseUrl`). See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, and `examples/tournament-prizes/payout.ts` for full runnable code.
 
-const signer: LinkSigner = {
-  publicKey: keypair.publicKey,
-  signTransaction: async <T extends Transaction>(tx: T): Promise<T> => {
-    tx.partialSign(keypair);
-    return tx;
-  },
-};
+---
 
-const created = await createHushLink({
-  connection,
-  signer,
-  asset: "SOL",
-  amount: "0.05",
-  ttlSeconds: 7 * 86400,
-  mode: "two_channel",
-  baseUrl: "[https://hushsend.site](https://hushsend.site)",
-});
+## Security & Relayer Hardening
 
-console.log("Claim URL:", created.claimUrl);
-console.log("Secret B:", created.secretB);
-```
+- **Non-Custodial Escrow:** Funds sit in `hush_links` PDAs verified on-chain against `claim_authority` (claims) or `maker` (recalls). Operators cannot freeze or redirect funds.
+- **Client-Side Secrets:** URL `#fragment` keys and `Secret B` stay in the client and never hit `/api/claim`.
+- **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators, `ComputeBudget`, mint allowlist, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and spend tracking).
 
-## Repository Layout
+## Layout & Build
 
-- `contracts/programs/hush_links`: Anchor program for SOL and SPL link creation, Ed25519 claim signing, fee splits, expiry, and cancellation.
-- `contracts/tests/hush_links.ts`: Anchor integration tests.
-- `src/lib/hush-links.ts`: TypeScript SDK for secret generation, `HKDF-SHA256` two-channel derivation, PDA derivation, instruction builders, and `createHushLink()`.
-- `src/app/api/claim/route.ts`: Fee-payer relayer with discriminator checks, `ComputeBudget` caps, SPL mint allowlisting, rate limits, and simulation.
-- `src/app/`: Next.js app for creating links (`/`), claiming (`/c/[id]`), and recalling (`/recall`).
-- `examples/`: Runnable integration examples (`ai-agent/`, `tournament-prizes/`).
+- `contracts/programs/hush_links` & `contracts/tests/hush_links.ts`: Anchor program and tests.
+- `src/app/` & `src/app/api/claim/route.ts`: Next.js UI (`/`, `/c/[id]`, `/recall`, `/info`) and gasless relayer.
+- `src/lib/hush-links.ts` & `src/lib/solana-relayer-guard/`: SDK and SQLite WAL guard.
 
-## Build & Run
-
-```bash
-cd contracts && npm install && anchor build && anchor test --provider.cluster localnet --skip-build
-cd ~/apps/veil && npm install && npm run build && npm run start
-```
+Run `anchor build` and `anchor test` inside `contracts/`, `npx tsx --test src/lib/solana-relayer-guard/guard.test.ts` for guard tests, and `npm run build && npm run start` for the Next.js app.
