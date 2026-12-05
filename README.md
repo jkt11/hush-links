@@ -50,4 +50,16 @@ Use `createHushLink()` with a `LinkSigner` (`publicKey` and `signTransaction`) t
 - `src/app/` & `src/app/api/claim/route.ts`: Next.js UI (`/`, `/c/[id]`, `/recall`, `/info`) and gasless relayer.
 - `src/lib/hush-links.ts` & `src/lib/solana-relayer-guard/`: SDK and SQLite WAL guard.
 
-Run `anchor build` and `anchor test` inside `contracts/`, `npx tsx --test src/lib/solana-relayer-guard/guard.test.ts` for guard tests, and `npm run build && npm run start` for the Next.js app.
+
+### Local Setup & Tests
+
+```bash
+git clone https://github.com/jkt11/hush-links.git
+cd hush-links
+npm install
+cp .env.example .env.local
+npm test
+npm run dev
+```
+
+For production builds, run `npm run build && npm run start` (requires Node.js 22+ for `node:sqlite`). For Anchor program builds and tests, run `anchor build && anchor test` inside `contracts/`.
