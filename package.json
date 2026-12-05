@@ -21,7 +21,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "tsc --ignoreConfig --types node src/lib/solana-relayer-guard/guard.test.ts --outDir /tmp/guard-test --module commonjs --target ES2022 --esModuleInterop --skipLibCheck && node --test /tmp/guard-test/guard.test.js",
+    "test": "npm run test:sdk && tsc --ignoreConfig --types node src/lib/solana-relayer-guard/guard.test.ts --outDir /tmp/guard-test --module commonjs --target ES2022 --esModuleInterop --skipLibCheck && node --test /tmp/guard-test/guard.test.js",
     "test:sdk": "mkdir -p /tmp/hush-links-test && node -e \"const fs=require('fs'),p=process.cwd();fs.writeFileSync('/tmp/hush-links-test/tsconfig.json',JSON.stringify({extends:p+'/tsconfig.json',compilerOptions:{rootDir:p,outDir:'/tmp/hush-links-test',module:'commonjs',typeRoots:[p+'/node_modules/@types'],types:['node'],noEmit:false},include:[p+'/src/lib/hush-links.test.ts']}));fs.writeFileSync('/tmp/hush-links-test/alias.cjs','const M=require(\\\\'node:module\\\\'),o=M._resolveFilename;M._resolveFilename=function(r,parent,...rest){if(r.startsWith(\\\\'@/\\\\'))r='+JSON.stringify(p+'/src/')+'+r.slice(2);return o.call(this,r,parent,...rest)};');\" && tsc -p /tmp/hush-links-test/tsconfig.json && NODE_PATH=\"$PWD/node_modules\" node -r /tmp/hush-links-test/alias.cjs --test /tmp/hush-links-test/src/lib/hush-links.test.js"
   },
   "devDependencies": {
