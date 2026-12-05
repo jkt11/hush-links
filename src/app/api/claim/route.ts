@@ -238,7 +238,7 @@ export async function POST(req: NextRequest) {
       }
 
       const claimAuthority = ix.keys[1]?.pubkey;
-      if (!claimAuthority) {
+      if (!claimAuthority || claimAuthority.equals(relayer.publicKey)) {
         return NextResponse.json(
           { error: "Malformed claim instruction accounts" },
           { status: 400 }
@@ -313,6 +313,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    tx.partialSign(relayer);
+    if (!tx.verifySignatures()) {
+      return NextResponse.json(
+        { error: "Invalid claim secret signature" },
+        { status: 400 }
+      );
+    }
+
     const localSettled = guard.isClaimSettled(linkPdaBase58);
     if (localSettled.settled) {
       return NextResponse.json(
@@ -366,19 +374,6 @@ export async function POST(req: NextRequest) {
       );
     }
     spendReservationId = candidateSpendId;
-
-    tx.partialSign(relayer);
-
-    if (!tx.verifySignatures()) {
-      guard.releaseSpendReservation(spendReservationId);
-      guard.releaseClaimReservation(linkPdaBase58);
-      spendReservationId = null;
-      reservedLinkPda = null;
-      return NextResponse.json(
-        { error: "Invalid claim secret signature" },
-        { status: 400 }
-      );
-    }
 
     const sim = await connection.simulateTransaction(tx);
     if (sim.value.err) {
@@ -459,8 +454,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const message =
-      err instanceof Error ? err.message : "Failed to broadcast claim";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("Relayer claim broadcast error:", err);
+    return NextResponse.json({ error: "Failed to broadcast claim transaction" }, { status: 500 });
   }
 }
