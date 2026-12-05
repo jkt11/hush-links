@@ -29,6 +29,11 @@ function toSigner(kp: Keypair): LinkSigner {
   };
 }
 
+function redactClaimUrl(claimUrl: string): string {
+  const hashIndex = claimUrl.indexOf("#");
+  return hashIndex >= 0 ? `${claimUrl.slice(0, hashIndex)}#[redacted]` : claimUrl;
+}
+
 async function main() {
   const keypairPath =
     process.env.MAKER_KEYPAIR_PATH ||
@@ -49,7 +54,25 @@ async function main() {
   const recipient = Keypair.generate();
   const amountStr = "1.00";
   const rawAmount = parseAssetAmount(amountStr, "USDC");
+  const requiredRawAmount = rawAmount * 2n;
   const { fee, net } = calculateProtocolFee(rawAmount, "USDC");
+
+  // Preflight: verify maker USDC ATA exists and has enough balance for both escrows
+  const makerAta = getAssociatedTokenAddressSync(USDC_MINT, maker.publicKey);
+  const makerAtaInfo = await client.connection.getAccountInfo(makerAta, "confirmed");
+  if (!makerAtaInfo) {
+    throw new Error(
+      `Maker USDC ATA (${makerAta.toBase58()}) does not exist for mint ${USDC_MINT.toBase58()}. ` +
+        `Create it with: spl-token create-account ${USDC_MINT.toBase58()} --owner ${keypairPath} --url devnet`
+    );
+  }
+  const makerBalance = await client.connection.getTokenAccountBalance(makerAta, "confirmed");
+  if (BigInt(makerBalance.value.amount) < requiredRawAmount) {
+    throw new Error(
+      `Maker USDC ATA (${makerAta.toBase58()}) has ${makerBalance.value.uiAmountString ?? "0"} USDC, ` +
+        `need at least ${formatAssetAmount(requiredRawAmount, "USDC")} USDC to run both links`
+    );
+  }
 
   // 1. Maker funds a 1.00 USDC non-custodial escrow PDA
   const created = await client.create({
@@ -58,7 +81,7 @@ async function main() {
     ttlSeconds: 3600,
     mode: "two_channel",
   });
-  console.log("Created USDC link:", created.claimUrl);
+  console.log("Created USDC link:", redactClaimUrl(created.claimUrl));
   console.log("Create tx:", created.signature);
 
   const linkPda = new PublicKey(created.linkPda);
