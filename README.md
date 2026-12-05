@@ -81,6 +81,30 @@ try {
 
 `HushRelayerError` exposes `code` (`TIMEOUT_BEFORE_SUBMIT`, `SUBMISSION_OUTCOME_UNKNOWN`, `RELAYER_REJECTED`, or `INVALID_RELAYER_RESPONSE`), optional `linkPda`, and optional HTTP `status`.
 
+### Running the End-to-End Devnet Quickstart
+
+`examples/quickstart.ts` executes a full USDC lifecycle against Solana Devnet (creates a `1.00` USDC escrow, claims gaslessly to a `0 SOL` recipient via `https://hushsend.site/api/claim`, verifies net settlement and PDA closure, and recalls a second link).
+
+Prerequisites for the maker wallet:
+- Devnet SOL for transaction fees and temporary escrow rent.
+- An initialized Devnet USDC Associated Token Account (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`) holding at least `2.00` USDC:
+
+```bash
+spl-token create-account 4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU \
+  --owner ~/.config/solana/devnet-deployer.json \
+  --url devnet
+```
+
+Run the walkthrough (defaults to `~/.config/solana/devnet-deployer.json` and `https://api.devnet.solana.com`):
+
+```bash
+MAKER_KEYPAIR_PATH=~/.config/solana/devnet-deployer.json \
+SOLANA_RPC_URL=https://api.devnet.solana.com \
+bun run examples/quickstart.ts
+```
+
+Optional overrides: `HUSHSEND_BASE_URL` (default `https://hushsend.site`) and `HUSHSEND_RELAYER_URL` (default `<HUSHSEND_BASE_URL>/api/claim`).
+
 See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, and `examples/tournament-prizes/payout.ts` for full runnable scripts.
 
 ---
