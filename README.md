@@ -34,7 +34,53 @@ HushSend solves all three with a non-custodial Anchor escrow vault, client-side 
 
 ## TypeScript SDK Quickstart (`src/lib/hush-links.ts`)
 
-Use `createHushLink()` with a `LinkSigner` (`publicKey` and `signTransaction`) to create a standard or `two_channel` link/code (`asset`, `amount`, `ttlSeconds`, `mode`, `baseUrl`). See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, and `examples/tournament-prizes/payout.ts` for full runnable code.
+Use `createHushClient()` with `rpcUrl` (or a custom `Connection`), a `LinkSigner` (`publicKey` and `signTransaction`), and optional relayer settings (`relayerUrl`, `relayerTimeoutMs`, `baseUrl`).
+
+```ts
+import {
+  createHushClient,
+  HushRelayerError,
+  type LinkSigner,
+} from "@/lib/hush-links";
+
+const signer: LinkSigner = {
+  publicKey: walletPublicKey,
+  signTransaction: (tx) => signWithWallet(tx),
+};
+
+const client = createHushClient({
+  rpcUrl: "https://api.devnet.solana.com",
+  signer,
+  relayerUrl: "/api/claim",
+  relayerTimeoutMs: 15_000,
+  baseUrl: "https://hushsend.site",
+});
+
+const created = await client.create({
+  asset: "SOL",
+  amount: "0.25",
+  ttlSeconds: 3600,
+  mode: "two_channel",
+});
+
+try {
+  const claimed = await client.claim({
+    linkUrl: created.url,
+    secretB: created.secretB,
+  });
+  console.log("Claimed signature:", claimed.signature);
+} catch (err) {
+  if (err instanceof HushRelayerError) {
+    console.error("Relayer error:", err.code, err.status, err.linkPda, err.message);
+  } else {
+    throw err;
+  }
+}
+```
+
+`HushRelayerError` exposes `code` (`TIMEOUT_BEFORE_SUBMIT`, `SUBMISSION_OUTCOME_UNKNOWN`, `RELAYER_REJECTED`, or `INVALID_RELAYER_RESPONSE`), optional `linkPda`, and optional HTTP `status`.
+
+See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, and `examples/tournament-prizes/payout.ts` for full runnable scripts.
 
 ---
 
