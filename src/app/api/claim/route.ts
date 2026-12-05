@@ -42,6 +42,10 @@ const MIN_FLOAT_LAMPORTS = BigInt(
 const DAILY_SPEND_CAP_LAMPORTS = BigInt(
   process.env.RELAYER_MAX_DAILY_SPEND_LAMPORTS || "100000000" // 0.10 SOL
 );
+const RPC_TIMEOUT_MS = Number(process.env.RELAYER_RPC_TIMEOUT_MS || "10000");
+const CONFIRM_TIMEOUT_MS = Number(
+  process.env.RELAYER_CONFIRM_TIMEOUT_MS || "20000"
+);
 
 const ESTIMATED_SOL_CLAIM_LAMPORTS = BigInt(20_000);
 const ESTIMATED_SPL_CLAIM_LAMPORTS = BigInt(2_100_000);
@@ -54,6 +58,36 @@ const ALLOWED_SPL_MINTS = new Set([
 
 let cachedRelayer: Keypair | null = null;
 let cachedGuard: SolanaRelayerGuard | null = null;
+let cachedConnection: Connection | null = null;
+
+class RpcStepTimeoutError extends Error {
+  readonly step: string;
+  constructor(step: string, timeoutMs: number) {
+    super(`RPC step "${step}" timed out after ${timeoutMs}ms`);
+    this.name = "RpcStepTimeoutError";
+    this.step = step;
+  }
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  step: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new RpcStepTimeoutError(step, timeoutMs));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function getRelayerKeypair(): Keypair {
   if (cachedRelayer) return cachedRelayer;
@@ -71,6 +105,21 @@ function getGuard(): SolanaRelayerGuard {
     reservationTtlMs: 30_000,
   });
   return cachedGuard;
+}
+
+function getConnection(): Connection {
+  if (cachedConnection) return cachedConnection;
+  cachedConnection = new Connection(RPC_URL, "confirmed");
+  return cachedConnection;
+}
+
+function errorResponse(
+  code: string,
+  error: string,
+  status: number,
+  extra?: Record<string, unknown>
+) {
+  return NextResponse.json({ code, error, ...extra }, { status });
 }
 
 function getAllowedClaimDiscriminators(): Map<string, Buffer> {
@@ -110,8 +159,13 @@ export async function GET() {
   try {
     const relayer = getRelayerKeypair();
     const guard = getGuard();
-    const connection = new Connection(RPC_URL, "confirmed");
-    const balance = BigInt(await connection.getBalance(relayer.publicKey));
+    const connection = getConnection();
+    const rawBalance = await withTimeout(
+      connection.getBalance(relayer.publicKey),
+      RPC_TIMEOUT_MS,
+      "getBalance"
+    );
+    const balance = BigInt(rawBalance);
     const available = guard.isAvailable(balance);
 
     return NextResponse.json({
@@ -123,10 +177,14 @@ export async function GET() {
     });
   } catch (err) {
     console.error("Relayer health/keypair load error:", err);
-    return NextResponse.json(
-      { error: "Relayer unavailable" },
-      { status: 500 }
-    );
+    if (err instanceof RpcStepTimeoutError) {
+      return errorResponse(
+        "RPC_TIMEOUT",
+        "Relayer RPC health check timed out",
+        504
+      );
+    }
+    return errorResponse("RELAYER_UNAVAILABLE", "Relayer unavailable", 500);
   }
 }
 
@@ -139,9 +197,10 @@ export async function POST(req: NextRequest) {
     windowMs: 60_000,
   });
   if (!globalLimit.allowed) {
-    return NextResponse.json(
-      { error: "Relayer busy. Please try again shortly." },
-      { status: 429 }
+    return errorResponse(
+      "RATE_LIMITED",
+      "Relayer busy. Please try again shortly.",
+      429
     );
   }
 
@@ -152,9 +211,10 @@ export async function POST(req: NextRequest) {
     windowMs: 600_000,
   });
   if (!ipLimit.allowed) {
-    return NextResponse.json(
-      { error: "Too many claim attempts from this client. Try again in 10 minutes." },
-      { status: 429 }
+    return errorResponse(
+      "RATE_LIMITED",
+      "Too many claim attempts from this client. Try again in 10 minutes.",
+      429
     );
   }
 
@@ -165,28 +225,38 @@ export async function POST(req: NextRequest) {
   try {
     let tx: Transaction;
     try {
-      const body = await req.json();
+      const body = await withTimeout(req.json(), 5_000, "parseRequestBody");
       const txBase64 = body?.transaction;
       if (!txBase64 || typeof txBase64 !== "string" || txBase64.length > 4096) {
-        return NextResponse.json(
-          { error: "Invalid serialized transaction" },
-          { status: 400 }
+        return errorResponse(
+          "INVALID_TRANSACTION",
+          "Invalid serialized transaction",
+          400
         );
       }
       tx = Transaction.from(Buffer.from(txBase64, "base64"));
-    } catch {
-      return NextResponse.json(
-        { error: "Invalid serialized transaction" },
-        { status: 400 }
+    } catch (parseErr) {
+      if (parseErr instanceof RpcStepTimeoutError) {
+        return errorResponse(
+          "REQUEST_TIMEOUT",
+          "Timed out reading claim request body",
+          408
+        );
+      }
+      return errorResponse(
+        "INVALID_TRANSACTION",
+        "Invalid serialized transaction",
+        400
       );
     }
 
     const relayer = getRelayerKeypair();
 
     if (!tx.feePayer || !tx.feePayer.equals(relayer.publicKey)) {
-      return NextResponse.json(
-        { error: "Invalid feePayer on transaction" },
-        { status: 400 }
+      return errorResponse(
+        "INVALID_FEE_PAYER",
+        "Invalid feePayer on transaction",
+        400
       );
     }
 
@@ -203,33 +273,37 @@ export async function POST(req: NextRequest) {
         if (cbType === "SetComputeUnitLimit") {
           const { units } = ComputeBudgetInstruction.decodeSetComputeUnitLimit(ix);
           if (units <= 0 || units > MAX_COMPUTE_UNITS) {
-            return NextResponse.json(
-              { error: "Compute unit limit outside allowed relayer bounds" },
-              { status: 400 }
+            return errorResponse(
+              "INVALID_COMPUTE_BUDGET",
+              "Compute unit limit outside allowed relayer bounds",
+              400
             );
           }
         } else if (cbType === "SetComputeUnitPrice") {
           const { microLamports } =
             ComputeBudgetInstruction.decodeSetComputeUnitPrice(ix);
           if (microLamports > BigInt(MAX_PRIORITY_MICRO_LAMPORTS)) {
-            return NextResponse.json(
-              { error: "Priority fee exceeds relayer cap" },
-              { status: 400 }
+            return errorResponse(
+              "INVALID_COMPUTE_BUDGET",
+              "Priority fee exceeds relayer cap",
+              400
             );
           }
         } else {
-          return NextResponse.json(
-            { error: "Unsupported ComputeBudget instruction" },
-            { status: 400 }
+          return errorResponse(
+            "INVALID_COMPUTE_BUDGET",
+            "Unsupported ComputeBudget instruction",
+            400
           );
         }
         continue;
       }
 
       if (!ix.programId.equals(PROGRAM_ID)) {
-        return NextResponse.json(
-          { error: "Unauthorized program instruction in claim transaction" },
-          { status: 400 }
+        return errorResponse(
+          "UNAUTHORIZED_PROGRAM",
+          "Unauthorized program instruction in claim transaction",
+          400
         );
       }
 
@@ -238,17 +312,19 @@ export async function POST(req: NextRequest) {
       const isSplClaim = splDisc ? splDisc.equals(disc) : false;
 
       if (!isSolClaim && !isSplClaim) {
-        return NextResponse.json(
-          { error: "Only claim instructions may be sponsored by relayer" },
-          { status: 400 }
+        return errorResponse(
+          "UNSUPPORTED_INSTRUCTION",
+          "Only claim instructions may be sponsored by relayer",
+          400
         );
       }
 
       const claimAuthority = ix.keys[1]?.pubkey;
       if (!claimAuthority || claimAuthority.equals(relayer.publicKey)) {
-        return NextResponse.json(
-          { error: "Malformed claim instruction accounts" },
-          { status: 400 }
+        return errorResponse(
+          "MALFORMED_ACCOUNTS",
+          "Malformed claim instruction accounts",
+          400
         );
       }
 
@@ -259,25 +335,28 @@ export async function POST(req: NextRequest) {
       if (isSplClaim) {
         const mintKey = ix.keys[5]?.pubkey;
         if (!mintKey || !ALLOWED_SPL_MINTS.has(mintKey.toBase58())) {
-          return NextResponse.json(
-            { error: "Unsupported SPL token mint for gasless sponsorship" },
-            { status: 400 }
+          return errorResponse(
+            "UNSUPPORTED_MINT",
+            "Unsupported SPL token mint for gasless sponsorship",
+            400
           );
         }
 
         const decodedFee = decodeRelayerFeeArg(ix.data);
         if (decodedFee === null || decodedFee !== RELAYER_SPL_FEE) {
-          return NextResponse.json(
-            { error: "Invalid relayer fee on SPL claim instruction" },
-            { status: 400 }
+          return errorResponse(
+            "INVALID_RELAYER_FEE",
+            "Invalid relayer fee on SPL claim instruction",
+            400
           );
         }
 
         const relayerAtaMeta = ix.keys[10];
         if (!relayerAtaMeta) {
-          return NextResponse.json(
-            { error: "Missing relayer token account on SPL claim instruction" },
-            { status: 400 }
+          return errorResponse(
+            "MALFORMED_ACCOUNTS",
+            "Missing relayer token account on SPL claim instruction",
+            400
           );
         }
 
@@ -288,9 +367,10 @@ export async function POST(req: NextRequest) {
             true
           );
           if (!relayerAtaMeta.pubkey.equals(expectedAta) || !relayerAtaMeta.isWritable) {
-            return NextResponse.json(
-              { error: "Invalid relayer token account configuration" },
-              { status: 400 }
+            return errorResponse(
+              "MALFORMED_ACCOUNTS",
+              "Invalid relayer token account configuration",
+              400
             );
           }
         }
@@ -300,9 +380,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (claimInstructionCount !== 1 || !linkPda) {
-      return NextResponse.json(
-        { error: "Transaction must contain exactly one Hush Link claim instruction" },
-        { status: 400 }
+      return errorResponse(
+        "INVALID_INSTRUCTION_COUNT",
+        "Transaction must contain exactly one Hush Link claim instruction",
+        400
       );
     }
 
@@ -314,53 +395,71 @@ export async function POST(req: NextRequest) {
       windowMs: 600_000,
     });
     if (!linkLimit.allowed) {
-      return NextResponse.json(
-        { error: "Too many attempts on this Hush Link. Try again in 10 minutes." },
-        { status: 429 }
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many attempts on this Hush Link. Try again in 10 minutes.",
+        429
       );
     }
 
     tx.partialSign(relayer);
     if (!tx.verifySignatures()) {
-      return NextResponse.json(
-        { error: "Invalid claim secret signature" },
-        { status: 400 }
+      return errorResponse(
+        "INVALID_SIGNATURE",
+        "Invalid claim secret signature",
+        400
       );
     }
 
     const localSettled = guard.isClaimSettled(linkPdaBase58);
     if (localSettled.settled) {
-      return NextResponse.json(
-        { error: "This Hush Link has already been claimed.", signature: localSettled.signature },
-        { status: 409 }
+      return errorResponse(
+        "ALREADY_CLAIMED",
+        "This Hush Link has already been claimed.",
+        409,
+        { signature: localSettled.signature }
       );
     }
 
-    const connection = new Connection(RPC_URL, "confirmed");
-    const escrowInfo = await connection.getAccountInfo(linkPda, "confirmed");
+    const connection = getConnection();
+    const escrowInfo = await withTimeout(
+      connection.getAccountInfo(linkPda, "confirmed"),
+      RPC_TIMEOUT_MS,
+      "getAccountInfo"
+    );
     if (!escrowInfo) {
-      return NextResponse.json(
-        { error: "Escrow link not found on-chain or already settled." },
-        { status: 404 }
+      return errorResponse(
+        "LINK_NOT_FOUND",
+        "Escrow link not found on-chain or already settled.",
+        404
       );
     }
 
     const reservation = guard.reserveClaim(linkPdaBase58);
     if (reservation.status === "already_settled") {
-      return NextResponse.json(
-        { error: "This Hush Link has already been claimed.", signature: reservation.signature },
-        { status: 409 }
+      return errorResponse(
+        "ALREADY_CLAIMED",
+        "This Hush Link has already been claimed.",
+        409,
+        { signature: reservation.signature }
       );
     }
     if (reservation.status === "in_flight") {
-      return NextResponse.json(
-        { error: "A claim for this Hush Link is already in progress." },
-        { status: 429 }
+      return errorResponse(
+        "CLAIM_IN_PROGRESS",
+        "A claim for this Hush Link is already in progress.",
+        429
       );
     }
     reservedLinkPda = linkPdaBase58;
 
-    const currentBalance = BigInt(await connection.getBalance(relayer.publicKey));
+    const currentBalance = BigInt(
+      await withTimeout(
+        connection.getBalance(relayer.publicKey),
+        RPC_TIMEOUT_MS,
+        "getBalance"
+      )
+    );
     const estimatedLamports = isSplClaimTx
       ? ESTIMATED_SPL_CLAIM_LAMPORTS
       : ESTIMATED_SOL_CLAIM_LAMPORTS;
@@ -375,14 +474,19 @@ export async function POST(req: NextRequest) {
     if (!spendCheck.allowed) {
       guard.releaseClaimReservation(linkPdaBase58);
       reservedLinkPda = null;
-      return NextResponse.json(
-        { error: spendCheck.reason || "Relayer sponsorship temporarily unavailable" },
-        { status: 503 }
+      return errorResponse(
+        "RELAYER_BUDGET_EXHAUSTED",
+        spendCheck.reason || "Relayer sponsorship temporarily unavailable",
+        503
       );
     }
     spendReservationId = candidateSpendId;
 
-    const sim = await connection.simulateTransaction(tx);
+    const sim = await withTimeout(
+      connection.simulateTransaction(tx),
+      RPC_TIMEOUT_MS,
+      "simulateTransaction"
+    );
     if (sim.value.err) {
       guard.releaseSpendReservation(spendReservationId);
       guard.releaseClaimReservation(linkPdaBase58);
@@ -391,14 +495,17 @@ export async function POST(req: NextRequest) {
 
       const logs = sim.value.logs?.join(" | ") || "";
       if (logs.includes("LinkExpired")) {
-        return NextResponse.json(
-          { error: "This Hush Link has expired." },
-          { status: 400 }
+        return errorResponse(
+          "LINK_EXPIRED",
+          "This Hush Link has expired.",
+          400
         );
       }
-      return NextResponse.json(
-        { error: "Claim simulation failed", details: logs.slice(-240) },
-        { status: 400 }
+      return errorResponse(
+        "SIMULATION_FAILED",
+        "Claim simulation failed",
+        400,
+        { details: logs.slice(-240) }
       );
     }
 
@@ -407,19 +514,31 @@ export async function POST(req: NextRequest) {
     guard.markClaimReconciling(linkPdaBase58, 120_000);
     guard.markSpendReconciling(spendReservationId, 120_000);
     broadcastAttempted = true;
-    const signature = await connection.sendRawTransaction(rawTx, {
-      skipPreflight: false,
-      preflightCommitment: "confirmed",
-    });
+    const signature = await withTimeout(
+      connection.sendRawTransaction(rawTx, {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      }),
+      RPC_TIMEOUT_MS,
+      "sendRawTransaction"
+    );
 
-    await connection.confirmTransaction(signature, "confirmed");
+    await withTimeout(
+      connection.confirmTransaction(signature, "confirmed"),
+      CONFIRM_TIMEOUT_MS,
+      "confirmTransaction"
+    );
 
     let actualSpend = estimatedLamports;
     try {
-      const confirmedTx = await connection.getTransaction(signature, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
+      const confirmedTx = await withTimeout(
+        connection.getTransaction(signature, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        }),
+        RPC_TIMEOUT_MS,
+        "getTransaction"
+      );
       if (confirmedTx?.meta) {
         const accountKeys = confirmedTx.transaction.message.getAccountKeys().staticAccountKeys;
         actualSpend = extractNetRelayerLamportSpend({
@@ -452,16 +571,36 @@ export async function POST(req: NextRequest) {
       if (spendReservationId) {
         guard.extendSpendReconciliationLock(spendReservationId, 120_000);
       }
-    } else {
-      if (spendReservationId) {
-        guard.releaseSpendReservation(spendReservationId);
-      }
-      if (reservedLinkPda) {
-        guard.releaseClaimReservation(reservedLinkPda);
-      }
+      console.error("Relayer claim post-broadcast error:", err);
+      const isTimeout = err instanceof RpcStepTimeoutError;
+      return errorResponse(
+        "SUBMISSION_OUTCOME_UNKNOWN",
+        isTimeout
+          ? "Transaction broadcast timed out waiting for confirmation. Verify link status before retrying."
+          : "Transaction broadcast outcome is uncertain. Verify link status before retrying.",
+        isTimeout ? 504 : 502
+      );
     }
 
-    console.error("Relayer claim broadcast error:", err);
-    return NextResponse.json({ error: "Failed to broadcast claim transaction" }, { status: 500 });
+    if (spendReservationId) {
+      guard.releaseSpendReservation(spendReservationId);
+    }
+    if (reservedLinkPda) {
+      guard.releaseClaimReservation(reservedLinkPda);
+    }
+
+    console.error("Relayer claim pre-broadcast error:", err);
+    if (err instanceof RpcStepTimeoutError) {
+      return errorResponse(
+        "RPC_TIMEOUT",
+        "Solana RPC timed out before claim broadcast",
+        504
+      );
+    }
+    return errorResponse(
+      "BROADCAST_FAILED",
+      "Failed to broadcast claim transaction",
+      500
+    );
   }
 }
