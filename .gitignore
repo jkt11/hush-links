@@ -17,3 +17,7 @@ tsconfig.tsbuildinfo
 *.db
 *.db-wal
 *.db-shm
+
+!.env.example
+*keypair*.json
+*.sqlite*
