@@ -732,3 +732,281 @@ export function buildCancelSplLinkIx(params: {
     data,
   });
 }
+
+export interface ClaimHushLinkInput {
+  connection?: Connection;
+  claimUrl: string;
+  recipient: PublicKey | string;
+  secretB?: string;
+  relayerUrl?: string;
+  feePayerSigner?: LinkSigner;
+}
+
+export interface ClaimHushLinkResult {
+  linkPda: string;
+  asset: AssetKind;
+  amount: bigint;
+  signature: string;
+  explorerUrl: string;
+  gasless: boolean;
+}
+
+export interface RecallHushLinkInput {
+  connection?: Connection;
+  claimUrl: string;
+  signer: LinkSigner;
+  secretB?: string;
+}
+
+export interface RecallHushLinkResult {
+  linkPda: string;
+  asset: AssetKind;
+  amount: bigint;
+  signature: string;
+  explorerUrl: string;
+}
+
+async function resolveClaimKeypairFromUrl(
+  claimUrl: string,
+  secretB?: string
+): Promise<{ claimKeypair: Keypair; linkPda: PublicKey }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(claimUrl);
+  } catch {
+    throw new Error("Invalid claimUrl format");
+  }
+
+  const fragment = parsed.hash.replace(/^#/, "").trim();
+  if (!fragment) {
+    throw new Error("Missing claim secret in URL #fragment");
+  }
+
+  let claimKeypair: Keypair | null = null;
+  let linkPda: PublicKey;
+
+  const twoChannel = parseTwoChannelFragment(fragment);
+  if (twoChannel.isTwoChannel) {
+    if (!secretB || !secretB.trim()) {
+      throw new Error("Two-channel link requires secretB");
+    }
+    const derived = await deriveTwoChannelKeypair(twoChannel.secretA, secretB.trim());
+    if (!derived) {
+      throw new Error("Failed to derive two-channel claim keypair");
+    }
+    claimKeypair = derived.claimKeypair;
+    linkPda = derived.linkPda;
+  } else {
+    claimKeypair = keypairFromFragmentSecret(fragment);
+    if (!claimKeypair) {
+      throw new Error("Invalid claim secret in URL #fragment");
+    }
+    [linkPda] = deriveHushLinkPda(claimKeypair.publicKey);
+  }
+
+  const pathParts = parsed.pathname.split("/").filter(Boolean);
+  const urlPda = pathParts[pathParts.length - 1];
+  if (urlPda && urlPda !== linkPda.toBase58()) {
+    zeroBytes(claimKeypair.secretKey);
+    throw new Error("Claim secret does not match link PDA in URL");
+  }
+
+  return { claimKeypair, linkPda };
+}
+
+export async function claimHushLink(
+  input: ClaimHushLinkInput
+): Promise<ClaimHushLinkResult> {
+  const connection = input.connection || new Connection(RPC_URL, "confirmed");
+  const recipient =
+    typeof input.recipient === "string"
+      ? new PublicKey(input.recipient)
+      : input.recipient;
+
+  const { claimKeypair, linkPda } = await resolveClaimKeypairFromUrl(
+    input.claimUrl,
+    input.secretB
+  );
+
+  try {
+    const link = await fetchHushLink(connection, linkPda);
+    if (!link) {
+      throw new Error("Hush Link not found on-chain or already settled");
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (link.expiresAt <= nowSec) {
+      throw new Error("This Hush Link has expired");
+    }
+
+    const useGasless = !input.feePayerSigner;
+    let feePayer: PublicKey;
+    let relayerEndpoint = "";
+
+    if (useGasless) {
+      relayerEndpoint = (
+        input.relayerUrl ||
+        (typeof window !== "undefined" ? "/api/claim" : "https://hushsend.site/api/claim")
+      ).replace(/\/+$/, "");
+
+      const metaRes = await fetch(relayerEndpoint);
+      const meta = (await metaRes.json()) as {
+        available?: boolean;
+        feePayer?: string;
+        error?: string;
+      };
+      if (!metaRes.ok || !meta.available || !meta.feePayer) {
+        throw new Error(meta.error || "Gasless relayer is currently unavailable");
+      }
+      feePayer = new PublicKey(meta.feePayer);
+    } else {
+      feePayer = input.feePayerSigner!.publicKey;
+    }
+
+    const ix =
+      link.asset === "SOL"
+        ? buildClaimSolLinkIx({
+            feePayer,
+            claimAuthority: claimKeypair.publicKey,
+            maker: link.maker,
+            recipient,
+          })
+        : buildClaimSplLinkIx({
+            feePayer,
+            claimAuthority: claimKeypair.publicKey,
+            maker: link.maker,
+            recipient,
+            mint: link.mint || USDC_MINT,
+            relayerFee: BigInt(0),
+          });
+
+    const { blockhash, lastValidBlockHeight } =
+      await connection.getLatestBlockhash("confirmed");
+    const tx = new Transaction({
+      feePayer,
+      blockhash,
+      lastValidBlockHeight,
+    }).add(ix);
+
+    tx.partialSign(claimKeypair);
+
+    let signature: string;
+    if (useGasless) {
+      const serialized = Buffer.from(
+        tx.serialize({ requireAllSignatures: false, verifySignatures: false })
+      ).toString("base64");
+
+      const claimRes = await fetch(relayerEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transaction: serialized }),
+      });
+      const claimData = (await claimRes.json()) as {
+        signature?: string;
+        error?: string;
+      };
+      if (!claimRes.ok || !claimData.signature) {
+        throw new Error(claimData.error || "Gasless relayer claim failed");
+      }
+      signature = claimData.signature;
+    } else if (input.feePayerSigner!.signTransaction) {
+      const signed = await input.feePayerSigner!.signTransaction(tx);
+      signature = await connection.sendRawTransaction(signed.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+      await connection.confirmTransaction(
+        { signature, blockhash, lastValidBlockHeight },
+        "confirmed"
+      );
+    } else if (input.feePayerSigner!.sendTransaction) {
+      signature = await input.feePayerSigner!.sendTransaction(tx, connection);
+      await connection.confirmTransaction(
+        { signature, blockhash, lastValidBlockHeight },
+        "confirmed"
+      );
+    } else {
+      throw new Error("feePayerSigner must provide signTransaction or sendTransaction");
+    }
+
+    return {
+      linkPda: linkPda.toBase58(),
+      asset: link.asset,
+      amount: link.amount,
+      signature,
+      explorerUrl: getExplorerTxUrl(signature),
+      gasless: useGasless,
+    };
+  } finally {
+    zeroBytes(claimKeypair.secretKey);
+  }
+}
+
+export async function recallHushLink(
+  input: RecallHushLinkInput
+): Promise<RecallHushLinkResult> {
+  const connection = input.connection || new Connection(RPC_URL, "confirmed");
+  const { claimKeypair, linkPda } = await resolveClaimKeypairFromUrl(
+    input.claimUrl,
+    input.secretB
+  );
+  const claimPubkey = claimKeypair.publicKey;
+  zeroBytes(claimKeypair.secretKey);
+
+  const link = await fetchHushLink(connection, linkPda);
+  if (!link) {
+    throw new Error("Hush Link not found on-chain or already settled");
+  }
+
+  if (!link.maker.equals(input.signer.publicKey)) {
+    throw new Error("Signer is not the maker of this Hush Link");
+  }
+
+  const ix =
+    link.asset === "SOL"
+      ? buildCancelSolLinkIx({
+          caller: input.signer.publicKey,
+          maker: link.maker,
+          claimPubkey,
+        })
+      : buildCancelSplLinkIx({
+          caller: input.signer.publicKey,
+          maker: link.maker,
+          claimPubkey,
+          mint: link.mint || USDC_MINT,
+        });
+
+  const { blockhash, lastValidBlockHeight } =
+    await connection.getLatestBlockhash("confirmed");
+  const tx = new Transaction({
+    feePayer: input.signer.publicKey,
+    blockhash,
+    lastValidBlockHeight,
+  }).add(ix);
+
+  let signature: string;
+  if (input.signer.signTransaction) {
+    const signed = await input.signer.signTransaction(tx);
+    signature = await connection.sendRawTransaction(signed.serialize(), {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+  } else if (input.signer.sendTransaction) {
+    signature = await input.signer.sendTransaction(tx, connection);
+  } else {
+    throw new Error("Signer must provide signTransaction or sendTransaction");
+  }
+
+  await connection.confirmTransaction(
+    { signature, blockhash, lastValidBlockHeight },
+    "confirmed"
+  );
+
+  return {
+    linkPda: linkPda.toBase58(),
+    asset: link.asset,
+    amount: link.amount,
+    signature,
+    explorerUrl: getExplorerTxUrl(signature),
+  };
+}

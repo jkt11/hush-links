@@ -218,3 +218,79 @@ test("enforces daily cap across concurrent reservations, replaces estimate on re
   );
   guard.close();
 });
+
+test("enforces atomic rate limits, busy claim locks, and float floor under parallel calls", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "relayer-guard-stress-"));
+  const dbPath = path.join(tmpDir, "stress.db");
+  const now = 1_700_000_000_000;
+
+  const guard = new SolanaRelayerGuard({
+    dbPath,
+    dailySpendCapLamports: BigInt(40_000_000),
+    minFloatLamports: BigInt(50_000_000),
+    reservationTtlMs: 30_000,
+  });
+
+  try {
+    // 1. Parallel rate-limit burst: exactly 5 out of 25 calls allowed
+    const rateResults = await Promise.all(
+      Array.from({ length: 25 }, () =>
+        Promise.resolve(
+          guard.consumeRateLimit(
+            { bucketKey: "link:stress-pda", limit: 5, windowMs: 600_000 },
+            now
+          )
+        )
+      )
+    );
+    const rateAllowed = rateResults.filter((r) => r.allowed).length;
+    assert.equal(rateAllowed, 5);
+    assert.equal(rateResults.length - rateAllowed, 20);
+
+    // 2. Parallel claim reservation burst: 1 reserved, 11 busy (in_flight)
+    const claimResults = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        Promise.resolve(guard.reserveClaim("pda-concurrent-1", now))
+      )
+    );
+    const reservedCount = claimResults.filter((r) => r.status === "reserved").length;
+    const busyCount = claimResults.filter((r) => r.status === "in_flight").length;
+    assert.equal(reservedCount, 1);
+    assert.equal(busyCount, 11);
+
+    // 3. Float floor check: balance is 52,000,000 with 50,000,000 min floor (only 2,000,000 headroom)
+    const floorResults = await Promise.all(
+      Array.from({ length: 8 }, (_, idx) =>
+        Promise.resolve(
+          guard.reserveSpendBudget({
+            reservationId: `floor-${idx}`,
+            resourceId: `res-floor-${idx}`,
+            estimatedLamports: BigInt(15_000_000),
+            currentBalanceLamports: BigInt(52_000_000),
+            nowMs: now,
+          })
+        )
+      )
+    );
+    assert.equal(floorResults.filter((r) => r.allowed).length, 0);
+
+    // 4. Daily cap check under parallel reservations: 40,000,000 cap with 15,000,000 each -> max 2 allowed
+    const capResults = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        Promise.resolve(
+          guard.reserveSpendBudget({
+            reservationId: `cap-${idx}`,
+            resourceId: `res-cap-${idx}`,
+            estimatedLamports: BigInt(15_000_000),
+            currentBalanceLamports: BigInt(120_000_000),
+            nowMs: now + 100,
+          })
+        )
+      )
+    );
+    assert.equal(capResults.filter((r) => r.allowed).length, 2);
+  } finally {
+    guard.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
