@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
-import { Connection, Keypair, Transaction } from "@solana/web3.js";
+import { Keypair, Transaction } from "@solana/web3.js";
 import {
-  createHushLink,
+  createHushClient,
   RPC_URL,
   type AssetKind,
   type LinkSecurityMode,
@@ -47,22 +47,22 @@ async function runPayouts(payouts: PayoutEntry[]) {
   const baseUrl = process.env.HUSHSEND_BASE_URL || "https://hushsend.site";
 
   const authority = loadKeypair(keypairPath);
-  const connection = new Connection(rpcUrl, "confirmed");
-  const signer = asLinkSigner(authority);
+  const client = createHushClient({
+    rpcUrl,
+    signer: asLinkSigner(authority),
+    baseUrl,
+  });
 
   console.log(`Authority: ${authority.publicKey.toBase58()}`);
   console.log(`RPC: ${rpcUrl}`);
   console.log(`Creating ${payouts.length} payout link(s)...\n`);
 
   for (const entry of payouts) {
-    const created = await createHushLink({
-      connection,
-      signer,
+    const created = await client.create({
       asset: entry.asset,
       amount: entry.amount,
       ttlSeconds: entry.ttlSeconds ?? 7 * 86400,
       mode: entry.mode ?? "standard",
-      baseUrl,
     });
 
     console.log(`Winner:    ${entry.recipient} (${entry.amount} ${entry.asset})`);
