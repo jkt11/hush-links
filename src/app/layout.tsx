@@ -18,9 +18,9 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://hushsend.site"),
-  title: "hushsend. - Send crypto with a link on Solana",
+  title: "hushsend. - Non-custodial Solana escrow payout infrastructure",
   description:
-    "Send SOL or USDC with a shareable link. Recipients claim gaslessly into an instant browser wallet, Solana wallet, or compatible exchange deposit address.",
+    "Open-source (MIT) non-custodial SOL and USDC escrow links and Claim Codes on Solana with gasless claiming via /api/claim.",
   referrer: "no-referrer",
 };
 
@@ -43,6 +43,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <Link href="/#how-it-works" className="hover:text-[#17231C] transition-colors">How it works</Link>
                 <Link href="/recall" className="hover:text-[#17231C] transition-colors">Recall</Link>
                 <Link href="/info" className="hover:text-[#17231C] transition-colors">Security</Link>
+                  <a href={"https" + "://github.com/jkt11/hush-links"} target="_blank" rel="noreferrer" className="hover:text-[#17231C] transition-colors">GitHub</a>
               </nav>
             </div>
           </header>

@@ -7,7 +7,7 @@ import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { Transaction } from "@solana/web3.js";
 import QRCode from "react-qr-code";
 import {
-  ArrowRight, AtSign, Building2, Check, Copy, CreditCard, ExternalLink,
+  ArrowRight, Building2, Check, Copy, ExternalLink,
   KeyRound, Link2, ShieldCheck, Smartphone, Sparkles, Wallet, XCircle,
 } from "lucide-react";
 import {
@@ -20,11 +20,10 @@ import {
 import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
 
 const RECEIVER_CHANNELS = [
-  { icon: Smartphone, label: "Instant Browser Wallet", tag: "Live" },
-  { icon: Wallet, label: "Solana Wallet", tag: "Live" },
-  { icon: Building2, label: "Exchange Deposit", tag: "Live" },
-  { icon: AtSign, label: "X / Social Handle", tag: "Planned" },
-  { icon: CreditCard, label: "Off-Ramp Widget", tag: "Roadmap" },
+  { icon: Smartphone, label: "Instant Browser Wallet", tag: "0 SOL" },
+  { icon: Wallet, label: "Solana Wallet", tag: "0 SOL" },
+  { icon: Building2, label: "Exchange Deposit", tag: "0 SOL" },
+  { icon: KeyRound, label: "Claim Codes", tag: "No Link" },
 ];
 
 const EXPIRY_OPTIONS = [
@@ -248,19 +247,19 @@ export default function HomePage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
           <div className="lg:col-span-7 space-y-6">
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#E7F7F0] text-[#00C076] text-xs font-bold tracking-wide">
-              <ShieldCheck className="w-3.5 h-3.5" /> Non-Custodial Solana Escrow • Gasless Claim
+              <ShieldCheck className="w-3.5 h-3.5" /> Open-Source (MIT) • Solana Devnet • Non-Custodial Escrow
             </div>
 
             <h1 className="text-4xl sm:text-6xl font-extrabold tracking-[-0.04em] leading-[1.04] text-[#17231C]">
-              Send crypto with a link. <span className="text-[#00C076]">No wallet needed.</span>
+              Escrow payouts via <span className="text-[#00C076]">links &amp; Claim Codes.</span>
             </h1>
 
             <p className="text-[16px] sm:text-[18px] text-[#5C6661] leading-relaxed max-w-xl">
-              Lock SOL or USDC into a Solana escrow link and share it anywhere. Recipients claim with zero SOL gas fees into an instant browser wallet, existing Solana wallet, or exchange deposit address.
+              Send SOL or USDC without knowing the recipient wallet address upfront. Recipients settle gaslessly with 0 SOL via /api/claim, and senders can recall unclaimed funds anytime.
             </p>
 
             <div className="space-y-2.5 pt-1">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Where recipients can claim</div>
+              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Supported settlement targets</div>
               <div className="flex flex-wrap gap-2">
                 {RECEIVER_CHANNELS.map((ch) => {
                   const Icon = ch.icon;
@@ -525,38 +524,38 @@ export default function HomePage() {
       <section id="how-it-works" className="w-full border-t border-[#E2EBE6] bg-[#F9FCFA] py-14 sm:py-20 px-4 sm:px-8">
         <div className="max-w-[1160px] mx-auto space-y-12">
           <div className="max-w-2xl space-y-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#00C076]">Built for everyday recipients</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-[#00C076]">Payout primitive for apps, operators &amp; agents</span>
             <h2 className="text-2xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[#17231C]">
-              Why Hush Links beat asking for a wallet address.
+              Escrow settlement without upfront recipient addresses.
             </h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Normal Crypto Transfer</div>
+              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Direct Address Transfer</div>
               <ul className="space-y-2.5 text-[14px] text-[#5C6661]">
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Recipient must download a wallet app &amp; save a 12-word seed phrase first</li>
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> One typo in a 44-character address permanently destroys funds</li>
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Stuck with USDC but 0 SOL for network gas fees</li>
+                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Requires collecting and validating a recipient public key before sending</li>
+                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Fresh wallets with 0 SOL cannot pay network fees to move or claim SPL tokens</li>
+                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Irreversible once broadcast if the recipient never claims or loses access</li>
               </ul>
             </div>
 
             <div className="bg-[#FFFFFF] border-2 border-[#00C076] rounded-3xl p-6 space-y-3 shadow-xs">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#00C076]">HushSend Pay-by-Link</div>
+              <div className="text-xs font-bold uppercase tracking-wider text-[#00C076]">HushSend Escrow Primitive</div>
               <ul className="space-y-2.5 text-[14px] text-[#17231C] font-medium">
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Send instantly via any chat, DM, or QR code, recipient needs zero setup</li>
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Recallable by sender anytime until claimed + optional 2-channel HKDF key split</li>
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Gasless claim straight to Instant Browser Wallet, Solana Wallet, or Exchange Deposit</li>
+                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Locks SOL or USDC in a [&quot;hush_link&quot;, claim_pubkey] PDA with #fragment or HKDF-SHA256 keys</li>
+                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Gasless settlement via /api/claim into any Solana wallet or compatible exchange deposit</li>
+                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> 0% creation and recall fee: 100% of unclaimed funds and PDA rent return to maker</li>
               </ul>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {[
-              { icon: Smartphone, title: "Instant Browser Wallet", desc: "Creates a self-custodial Solana wallet right in Safari/Chrome with 0 SOL needed." },
-              { icon: Building2, title: "Exchanges & Wallets", desc: "Settle directly to compatible Binance, Luno, Coinbase, Phantom, or Solflare addresses with zero gas." },
-              { icon: AtSign, title: "X Handle Routing (Planned)", desc: "Send tips, bounties, and payouts directly to an @handle verified via X OAuth claim routing." },
-              { icon: CreditCard, title: "Modular Off-Ramps (Roadmap)", desc: "Architected to plug into licensed third-party off-ramp widgets for local fiat cash-out." },
+              { icon: Smartphone, title: "Gasless /api/claim", desc: "Recipients settle with 0 SOL behind program allowlists, simulation, and SQLite WAL relayer rate limits." },
+              { icon: KeyRound, title: "Two-Channel Secrets", desc: "Split claim entropy across #2c.<secretA> and an out-of-band Secret B combined client-side via HKDF-SHA256." },
+              { icon: Building2, title: "Maker Recall & Expiry", desc: "Close unclaimed escrows anytime at /recall or after expires_at to recover 100% of funds and account rent." },
+              { icon: Wallet, title: "TypeScript SDK (MIT)", desc: "Integrate programmatically via createHushLink() in src/lib/hush-links.ts or runnable agent scripts in examples/." },
             ].map((item) => {
               const Icon = item.icon;
               return (
