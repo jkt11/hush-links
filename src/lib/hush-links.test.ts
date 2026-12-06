@@ -235,3 +235,131 @@ test("returns settled outcome if PDA closed after POST timeout, or throws SUBMIS
     globalThis.fetch = originalFetch;
   }
 });
+
+test("createBatch packs multi-tx batches, supports idempotent resume, and recallBatch sweeps active links", async () => {
+  const { MessageV1 } = await import("@solana/web3.js");
+  const { serializeV1Message, deriveBatchItemSecrets } = await import("./hush-links");
+
+  const makerKeypair = Keypair.generate();
+  const blockhash = "11111111111111111111111111111111";
+
+  // Verify deterministic batch item derivation
+  const d0a = await deriveBatchItemSecrets({
+    maker: makerKeypair.publicKey,
+    batchId: "sprint-42",
+    index: 0,
+  });
+  const d0b = await deriveBatchItemSecrets({
+    maker: makerKeypair.publicKey,
+    batchId: "sprint-42",
+    index: 0,
+  });
+  const d1 = await deriveBatchItemSecrets({
+    maker: makerKeypair.publicKey,
+    batchId: "sprint-42",
+    index: 1,
+  });
+  assert.equal(d0a.linkPda.toBase58(), d0b.linkPda.toBase58());
+  assert.notEqual(d0a.linkPda.toBase58(), d1.linkPda.toBase58());
+
+  // Mock RPC state storing created PDAs on-chain
+  const onChainAccounts = new Map<string, ReturnType<typeof makeMockSolLinkAccount>>();
+  const sentTxs: Uint8Array[] = [];
+
+  const connection = new Connection("http://127.0.0.1:8899", "confirmed");
+  connection.getLatestBlockhash = async () => ({
+    blockhash,
+    lastValidBlockHeight: 500,
+  });
+  connection.getMultipleAccountsInfo = async (pubkeys) =>
+    pubkeys.map((pk) => onChainAccounts.get(pk.toBase58()) || null);
+  connection.sendRawTransaction = async (raw) => {
+    const bytes = new Uint8Array(raw);
+    sentTxs.push(bytes);
+    return bs58.encode(bytes.subarray(1, 65));
+  };
+  connection.confirmTransaction = (async () => ({
+    context: { slot: 1 },
+    value: { err: null },
+  })) as unknown as Connection["confirmTransaction"];
+
+  // Pre-seed index 0 as already created on-chain to verify idempotent resume
+  const [, bump0] = deriveHushLinkPda(d0a.claimKeypair.publicKey);
+  onChainAccounts.set(
+    d0a.linkPda.toBase58(),
+    makeMockSolLinkAccount(makerKeypair.publicKey, d0a.claimKeypair.publicKey, bump0)
+  );
+
+  const client = createHushClient({
+    connection,
+    signer: {
+      publicKey: makerKeypair.publicKey,
+      async signTransaction(tx) {
+        tx.sign(makerKeypair);
+        return tx;
+      },
+    },
+  });
+
+  // Create 18 SOL items: index 0 already exists, 17 remaining split across >1 legacy tx
+  const items = Array.from({ length: 18 }, () => ({ amount: "0.01" }));
+  const batchRes = await client.createBatch({
+    batchId: "sprint-42",
+    items,
+    defaultAsset: "SOL",
+  });
+
+  assert.equal(batchRes.batchId, "sprint-42");
+  assert.equal(batchRes.failedChunks.length, 0);
+  assert.equal(batchRes.items.length, 18);
+  assert.equal(batchRes.items[0].alreadyExisted, true);
+  assert.equal(batchRes.items[0].signature, undefined);
+  assert.equal(batchRes.items[1].alreadyExisted, false);
+  assert.ok(batchRes.items[1].signature);
+  assert.ok(batchRes.signatures.length >= 2);
+
+  // Verify v1 message serialization packs >25 SOL instructions in a single message
+  // and round-trips through @solana/web3.js MessageV1.deserialize
+  const v1RawMessages: Uint8Array[] = [];
+  const v1Client = createHushClient({
+    connection,
+    signer: {
+      publicKey: makerKeypair.publicKey,
+      async signV1Message(msgBytes: Uint8Array) {
+        v1RawMessages.push(msgBytes);
+        return new Uint8Array(64).fill(7);
+      },
+    } as import("./hush-links").V1CapableLinkSigner,
+  });
+
+  const v1Res = await v1Client.createBatch({
+    batchId: "v1-drop-2026",
+    items: Array.from({ length: 25 }, () => ({ amount: "0.01" })),
+    transactionVersion: "v1",
+    v1Config: {
+      computeUnitLimit: 1_200_000,
+      loadedAccountsDataSizeLimit: 32 * 1024 * 1024,
+      priorityFeeLamports: BigInt(5_000),
+    },
+  });
+
+  assert.equal(v1Res.failedChunks.length, 0);
+  assert.equal(v1Res.signatures.length, 1); // All 25 fit in a single 4096-byte v1 tx!
+  assert.equal(v1RawMessages.length, 1);
+  assert.ok(v1RawMessages[0].length > 1232 && v1RawMessages[0].length <= 4096);
+
+  const parsedV1 = MessageV1.deserialize(v1RawMessages[0]);
+  assert.equal(parsedV1.version, 1);
+  assert.equal(parsedV1.compiledInstructions.length, 25);
+  assert.equal(parsedV1.transactionConfig.priorityFee, 5_000);
+
+  // Verify bulk recall sweeps active PDAs and skips non-existent ones
+  const recallRes = await client.recallBatch({
+    batchId: "sprint-42",
+    count: 3,
+  });
+  assert.equal(recallRes.failedChunks.length, 0);
+  assert.equal(recallRes.items[0].recalled, true);
+  assert.equal(recallRes.items[1].recalled, false);
+  assert.equal(recallRes.items[2].recalled, false);
+});
