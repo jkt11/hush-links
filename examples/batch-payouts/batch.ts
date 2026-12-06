@@ -52,9 +52,9 @@ async function main() {
 
   const batchId = process.env.BATCH_ID || "demo-usdc-bounty-001";
   const payouts = [
-    { recipient: "@alice", amount: "0.25" },
-    { recipient: "@bob", amount: "0.50" },
-    { recipient: "@charlie", amount: "0.15" },
+    { recipient: "@alice", amount: "1.00" },
+    { recipient: "@bob", amount: "2.50" },
+    { recipient: "@charlie", amount: "1.50" },
   ];
 
   console.log("Creating USDC batch:", batchId, "from maker:", maker.publicKey.toBase58());
