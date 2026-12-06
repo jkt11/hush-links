@@ -85,9 +85,10 @@ try {
 
 `client.createBatch()` and `client.recallBatch()` pack multi-recipient payouts across transactions using deterministic PDA derivation from `(maker, batchId, index)`:
 
-- **Idempotent resume:** Re-running with the same `batchId` skips PDAs already funded on-chain (`skipExisting: true` by default).
-- **Transaction v1 & Legacy packing:** Automatically chunks instructions within account (`64`) and byte budgets—defaulting to `1,232`-byte legacy transactions for wallet compatibility, with opt-in `transactionVersion: "v1"` (`4,096` bytes) for high-density server-side payouts.
-- **One-call bulk recall:** Sweep all unclaimed escrows from a `batchId` without storing per-link PDAs.
+- **Idempotent resume across non-atomic chunks:** Large batches span multiple transactions and are not atomic across chunks. Re-running with the same `batchId` skips PDAs already funded on-chain (`skipExisting: true` by default).
+- **Transaction v1 & Legacy packing:** Automatically chunks instructions within account (`64`) and byte budgets—defaulting to `1,232`-byte legacy transactions for wallet compatibility, with opt-in `transactionVersion: "v1"` (`4,096` bytes, `0x81` wire envelope) for high-density server-side payouts.
+- **Eligible bulk recall:** `recallBatch()` checks each derived PDA on-chain and sweeps only active or expired unclaimed escrows owned by the maker, safely skipping already-claimed or uncreated indices.
+- **Keep claim URLs out of logs:** Each item`s `claimUrl` embeds its secret in the URL `#fragment`—route it directly to the recipient and redact `#fragment` before writing to stdout or application logs.
 
 ```ts
 const batch = await client.createBatch({

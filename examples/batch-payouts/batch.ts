@@ -1,6 +1,10 @@
 import { Connection, Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
-import { createHushClient, formatAssetAmount } from "../../src/lib/hush-links";
+import {
+  createHushClient,
+  formatAssetAmount,
+  USDC_MINT,
+} from "../../src/lib/hush-links";
 
 function loadMakerKeypair(): Keypair {
   const secret = process.env.MAKER_SECRET_KEY;
@@ -12,6 +16,21 @@ function loadMakerKeypair(): Keypair {
     return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(trimmed) as number[]));
   }
   return Keypair.fromSecretKey(bs58.decode(trimmed));
+}
+
+function redactClaimUrl(claimUrl: string): string {
+  const hashIdx = claimUrl.indexOf("#");
+  return hashIdx >= 0 ? `${claimUrl.slice(0, hashIdx)}#<redacted>` : claimUrl;
+}
+
+async function deliverClaimUrlPrivately(
+  recipientHandle: string,
+  claimUrl: string
+): Promise<void> {
+  // Replace with your encrypted DM, email, or webhook dispatch.
+  // Never log full claimUrl values containing #fragment secrets to stdout/APM.
+  void claimUrl;
+  console.log(`Dispatched private claim link to ${recipientHandle}`);
 }
 
 async function main() {
@@ -31,18 +50,20 @@ async function main() {
     },
   });
 
-  const batchId = process.env.BATCH_ID || "demo-bounty-batch-001";
+  const batchId = process.env.BATCH_ID || "demo-usdc-bounty-001";
+  const payouts = [
+    { recipient: "@alice", amount: "0.25" },
+    { recipient: "@bob", amount: "0.50" },
+    { recipient: "@charlie", amount: "0.15" },
+  ];
 
-  console.log("Creating batch:", batchId, "from maker:", maker.publicKey.toBase58());
+  console.log("Creating USDC batch:", batchId, "from maker:", maker.publicKey.toBase58());
   const created = await client.createBatch({
     batchId,
-    defaultAsset: "SOL",
+    defaultAsset: "USDC",
+    defaultMint: USDC_MINT,
     defaultTtlSeconds: 24 * 3600,
-    items: [
-      { amount: "0.01" },
-      { amount: "0.02" },
-      { amount: "0.015" },
-    ],
+    items: payouts.map((p) => ({ amount: p.amount })),
     onProgress({ completedChunks, totalChunks, completedItems, totalItems }) {
       console.log(
         `Progress: chunks ${completedChunks}/${totalChunks}, items ${completedItems}/${totalItems}`
@@ -50,15 +71,17 @@ async function main() {
     },
   });
 
-  console.log("Signatures:", created.signatures);
+  console.log("Transaction signatures:", created.signatures);
   for (const item of created.items) {
+    const recipient = payouts[item.index]?.recipient || `item-${item.index}`;
     console.log(
-      `#${item.index} [${item.alreadyExisted ? "EXISTED" : "NEW"}] ${item.linkPda} -> ${item.claimUrl}`
+      `#${item.index} [${item.alreadyExisted ? "EXISTED" : "NEW"}] ${item.linkPda} -> ${redactClaimUrl(item.claimUrl)}`
     );
+    await deliverClaimUrlPrivately(recipient, item.claimUrl);
   }
 
   if (process.env.RECALL_AFTER === "1") {
-    console.log("Recalling batch:", batchId);
+    console.log("Recalling unclaimed escrows for batch:", batchId);
     const recalled = await client.recallBatch({
       batchId,
       count: created.items.length,

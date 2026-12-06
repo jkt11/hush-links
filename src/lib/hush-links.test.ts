@@ -353,13 +353,30 @@ test("createBatch packs multi-tx batches, supports idempotent resume, and recall
   assert.equal(parsedV1.compiledInstructions.length, 25);
   assert.equal(parsedV1.transactionConfig.priorityFee, 5_000);
 
-  // Verify bulk recall sweeps active PDAs and skips non-existent ones
+  // Verify v1 wire envelope starts with 0x81 and places 64-byte signature at the tail
+  const lastRawV1 = sentTxs[sentTxs.length - 1];
+  assert.equal(lastRawV1[0], 0x81);
+  assert.equal(lastRawV1.length, v1RawMessages[0].length + 64);
+  assert.equal(lastRawV1[lastRawV1.length - 1], 7);
+
+  // Verify bulk recall handles mixed batches (active vs already-claimed/missing),
+  // ignores out-of-range counts safely, and is idempotent on repeat calls
   const recallRes = await client.recallBatch({
     batchId: "sprint-42",
-    count: 3,
+    count: 4,
   });
   assert.equal(recallRes.failedChunks.length, 0);
   assert.equal(recallRes.items[0].recalled, true);
   assert.equal(recallRes.items[1].recalled, false);
   assert.equal(recallRes.items[2].recalled, false);
+  assert.equal(recallRes.items[3].recalled, false);
+
+  // Simulate index 0 PDA closed on-chain after recall, then verify repeat recall is a safe no-op
+  onChainAccounts.delete(d0a.linkPda.toBase58());
+  const repeatRecall = await client.recallBatch({
+    batchId: "sprint-42",
+    count: 4,
+  });
+  assert.equal(repeatRecall.signatures.length, 0);
+  assert.equal(repeatRecall.items[0].recalled, false);
 });

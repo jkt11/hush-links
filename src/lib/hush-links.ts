@@ -1477,16 +1477,15 @@ export function serializeV1Transaction(params: {
   const messageBytes = serializeV1Message(params);
   const sigCount = messageBytes[1];
   const sigs = params.signatures || [];
-  const totalLen = 1 + sigCount * 64 + messageBytes.length;
+  const totalLen = messageBytes.length + sigCount * 64;
   const out = new Uint8Array(totalLen);
-  out[0] = sigCount;
+  out.set(messageBytes, 0);
   for (let i = 0; i < sigCount; i++) {
     const sig = sigs[i];
     if (sig && sig.length === 64) {
-      out.set(sig, 1 + i * 64);
+      out.set(sig, messageBytes.length + i * 64);
     }
   }
-  out.set(messageBytes, 1 + sigCount * 64);
   return out;
 }
 
