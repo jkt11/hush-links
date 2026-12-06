@@ -81,6 +81,33 @@ try {
 
 `HushRelayerError` exposes `code` (`TIMEOUT_BEFORE_SUBMIT`, `SUBMISSION_OUTCOME_UNKNOWN`, `RELAYER_REJECTED`, or `INVALID_RELAYER_RESPONSE`), optional `linkPda`, and optional HTTP `status`.
 
+### Batch Payouts & Bulk Recall
+
+`client.createBatch()` and `client.recallBatch()` pack multi-recipient payouts across transactions using deterministic PDA derivation from `(maker, batchId, index)`:
+
+- **Idempotent resume:** Re-running with the same `batchId` skips PDAs already funded on-chain (`skipExisting: true` by default).
+- **Transaction v1 & Legacy packing:** Automatically chunks instructions within account (`64`) and byte budgets—defaulting to `1,232`-byte legacy transactions for wallet compatibility, with opt-in `transactionVersion: "v1"` (`4,096` bytes) for high-density server-side payouts.
+- **One-call bulk recall:** Sweep all unclaimed escrows from a `batchId` without storing per-link PDAs.
+
+```ts
+const batch = await client.createBatch({
+  batchId: "sprint-42-payouts",
+  defaultAsset: "USDC",
+  defaultTtlSeconds: 14 * 86400,
+  items: [
+    { amount: "250" },
+    { amount: "100" },
+    { amount: "50", mode: "two_channel" },
+  ],
+});
+
+// Recall any unclaimed links from that batch
+const recalled = await client.recallBatch({
+  batchId: "sprint-42-payouts",
+  count: batch.items.length,
+});
+```
+
 ### Running the End-to-End Devnet Quickstart
 
 `examples/quickstart.ts` executes a full USDC lifecycle against Solana Devnet (creates a `1.00` USDC escrow, claims gaslessly to a `0 SOL` recipient via `https://hushsend.site/api/claim`, verifies net settlement and PDA closure, and recalls a second link).
@@ -105,7 +132,7 @@ bun run examples/quickstart.ts
 
 Optional overrides: `HUSHSEND_BASE_URL` (default `https://hushsend.site`) and `HUSHSEND_RELAYER_URL` (default `<HUSHSEND_BASE_URL>/api/claim`).
 
-See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, and `examples/tournament-prizes/payout.ts` for full runnable scripts.
+See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, `examples/tournament-prizes/payout.ts`, and `examples/batch-payouts/batch.ts` for full runnable scripts.
 
 ---
 
