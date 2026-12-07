@@ -34,6 +34,10 @@ HushSend solves all three with a non-custodial Anchor escrow vault, client-side 
 
 ## TypeScript SDK Quickstart (`@hushsend/sdk`)
 
+```bash
+npm install @hushsend/sdk @solana/web3.js @solana/spl-token
+```
+
 Use `createHushClient()` with `rpcUrl` (or a custom `Connection`), a `LinkSigner` (`publicKey` and `signTransaction`), and optional relayer settings (`relayerUrl`, `relayerTimeoutMs`, `baseUrl`).
 
 ```ts
@@ -144,16 +148,17 @@ Standalone `stdio` MCP server (`packages/mcp-server`) for creating and verifying
 - **Tools:** `create_usdc_claim_link`, `verify_claim_link`, `check_relayer_health`
 - **Spend caps:** `HUSHSEND_MCP_MAX_PER_LINK_USDC` (default `10`), `HUSHSEND_MCP_MAX_SESSION_USDC` (default `50`)
 
+Run directly via `npx` (requires Node.js `>=22.5.0` for built-in atomic SQLite `SpendGuard` persistence):
+
 ```json
 {
   "mcpServers": {
     "hushsend": {
-      "command": "node",
-      "args": [
-        "packages/mcp-server/dist/index.js"
-      ],
+      "command": "npx",
+      "args": ["-y", "@hushsend/mcp-server"],
       "env": {
         "HUSHSEND_PAYER_KEYPAIR_PATH": "/path/to/payer-keypair.json",
+        "SOLANA_RPC_URL": "[https://api.devnet.solana.com](https://api.devnet.solana.com)",
         "HUSHSEND_MCP_MAX_PER_LINK_USDC": "10",
         "HUSHSEND_MCP_MAX_SESSION_USDC": "50"
       }
