@@ -2,11 +2,11 @@
 
 Open-source (MIT) non-custodial escrow payout infrastructure on Solana.
 
-HushSend lets applications, payout operators, and AI agents send SOL or USDC via shareable links or pasteable Claim Codes without needing the recipient wallet address upfront. Recipients claim gaslessly (with 0 SOL for network fees) via `/api/claim` into any Solana wallet or compatible exchange deposit address, and senders can recall unclaimed funds at any time.
+HushSend provides a permissionless Anchor escrow primitive, TypeScript SDK, and guarded gasless relayer that let applications, payout operators, and AI agents send SOL or USDC via shareable links or pasteable Claim Codes without needing the recipient wallet address upfront. Recipients claim gaslessly (with 0 SOL for network fees) via `/api/claim` into any Solana wallet or compatible exchange deposit address, and senders can recall unclaimed funds at any time.
 
 - **Live Devnet Reference App:** https://hushsend.site
 - **Devnet Program ID:** `TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak`
-- **Fee Model:** `0.30%` on claim (`0.00005 SOL` or `$0.05 USDC` floor). Creation and recall are free (`0%`).
+- **Hosted Relayer Fee (`hushsend.site`):** `0.30%` on gasless claim (`0.00005 SOL` or `$0.05 USDC` floor) to cover sponsored gas and infrastructure; creation, recall, and self-hosted deployments run with zero protocol fees.
 - **License:** MIT
 
 ---
@@ -41,7 +41,7 @@ import {
   createHushClient,
   HushRelayerError,
   type LinkSigner,
-} from "@/lib/hush-links";
+} from "./src/lib/hush-links";
 
 const signer: LinkSigner = {
   publicKey: walletPublicKey,
@@ -142,6 +142,16 @@ See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, `e
 - **Non-Custodial Escrow:** Funds sit in `hush_links` PDAs verified on-chain against `claim_authority` (claims) or `maker` (recalls). Operators cannot freeze or redirect funds.
 - **Client-Side Secrets:** URL `#fragment` keys and `Secret B` stay in the client and never hit `/api/claim`.
 - **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators, `ComputeBudget`, mint allowlist, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and spend tracking).
+
+## Open-Core Architecture & Roadmap
+
+HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relayer guard, and client-side settlement adapters are open-source (MIT) public goods, while `hushsend.site` operates optional hosted infrastructure on top.
+
+- **Phase 1 — Core Protocol & Relayer Infrastructure:** Mainnet Anchor program deployment, MIT-licensed escrow contracts, TypeScript SDK, and production `solana-relayer-guard` reference relayer.
+- **Phase 2 — Browser Wallet & Off-Ramp Rails:** Client-side browser-wallet claim and outbound transfer flows, plus pluggable open-source fiat off-ramp adapters.
+- **Phase 3 — Social Claims & Mainnet Scale:** Non-custodial social-handle claim flows and Mainnet settlement hardening.
+
+---
 
 ## Layout & Build
 
