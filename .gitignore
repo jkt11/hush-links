@@ -22,3 +22,4 @@ tsconfig.tsbuildinfo
 *keypair*.json
 *.sqlite*
 packages/sdk/dist
+packages/mcp-server/dist
