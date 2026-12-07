@@ -21,3 +21,4 @@ tsconfig.tsbuildinfo
 !.env.example
 *keypair*.json
 *.sqlite*
+packages/sdk/dist

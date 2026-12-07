@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "@hushsend/sdk": "*",
     "@solana-mobile/wallet-adapter-mobile": "^3.0.1",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
@@ -28,6 +29,10 @@
   "devDependencies": {
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
+    "tsup": "^9.0.0",
     "typescript": "7.0.2"
-  }
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }
