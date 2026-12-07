@@ -29,7 +29,7 @@
   "description": "Non-custodial Solana claim-link and gasless payout SDK",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jkt11/hush-links.git",
+    "url": "git+https://github.com/jkt11/hush-links.git",
     "directory": "packages/sdk"
   },
   "publishConfig": {
