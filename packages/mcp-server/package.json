@@ -13,10 +13,29 @@
     "test": "npm run build && node --test test/spend-guard.test.ts"
   },
   "dependencies": {
-    "@hushsend/sdk": "*",
+    "@hushsend/sdk": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
     "zod": "^3.24.0"
+  },
+  "description": "MCP server for non-custodial Solana USDC claim links with atomic SQLite SpendGuard",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jkt11/hush-links.git",
+    "directory": "packages/mcp-server"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -25,5 +25,17 @@
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
     "bs58": "^6.0.0"
+  },
+  "description": "Non-custodial Solana claim-link and gasless payout SDK",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jkt11/hush-links.git",
+    "directory": "packages/sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18.0.0"
   }
 }
