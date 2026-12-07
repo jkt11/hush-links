@@ -13,7 +13,9 @@ Lightweight `stdio` MCP server built on `@hushsend/sdk` so AI agents can issue a
 - `HUSHSEND_PAYER_KEYPAIR_PATH`: Path to Solana JSON keypair file used to fund escrow links (runs read-only if omitted).
 - `HUSHSEND_PAYER_SECRET_JSON`: Inline JSON byte array alternative to `HUSHSEND_PAYER_KEYPAIR_PATH`.
 - `HUSHSEND_MCP_MAX_PER_LINK_USDC`: Max USDC per link (default `10`).
-- `HUSHSEND_MCP_MAX_SESSION_USDC`: Max cumulative USDC per MCP session (default `50`).
+- `HUSHSEND_MCP_MAX_SESSION_USDC`: Max cumulative USDC per rolling window (default `50`).
+- `HUSHSEND_MCP_STATE_DB`: Path to SQLite WAL spend-guard DB (default `~/.hushsend/mcp-spend.sqlite`).
+- `HUSHSEND_MCP_WINDOW_SECONDS`: Rolling spend-cap window in seconds (default `86400`).
 - `SOLANA_RPC_URL`: Solana RPC endpoint (default `https://api.devnet.solana.com`).
 - `HUSHSEND_BASE_URL`: Base URL for generated claim links (default `https://hushsend.site`).
 

@@ -13,10 +13,16 @@ import {
   parseAssetAmount,
 } from "@hushsend/sdk";
 import { buildSdkClient, loadConfig } from "./config.js";
+import { SpendGuard } from "./spend-guard.js";
 
 const config = loadConfig();
 const client = buildSdkClient(config);
-let sessionSpentRaw = 0n;
+const spendGuard = new SpendGuard({
+  dbPath: config.stateDbPath,
+  maxPerLinkRaw: config.maxPerLinkRaw,
+  maxWindowRaw: config.maxSessionRaw,
+  windowSeconds: config.windowSeconds,
+});
 
 const createLinkSchema = z.object({
   amountUsdc: z
@@ -102,49 +108,41 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     const rawAmount = parseAssetAmount(amountUsdc, "USDC");
-    if (rawAmount <= 0n) {
-      throw new Error("amountUsdc must be greater than 0");
-    }
-    if (rawAmount > config.maxPerLinkRaw) {
-      throw new Error(
-        `Requested ${amountUsdc} USDC exceeds per-link cap (${formatAssetAmount(config.maxPerLinkRaw, "USDC")} USDC)`
-      );
-    }
-    if (sessionSpentRaw + rawAmount > config.maxSessionRaw) {
-      throw new Error(
-        `Session spend cap (${formatAssetAmount(config.maxSessionRaw, "USDC")} USDC) would be exceeded`
-      );
-    }
+    const reservation = spendGuard.reserve(rawAmount);
 
-    const created = await client.create({
-      asset: "USDC",
-      amount: rawAmount,
-      ttlSeconds,
-      mode: "standard",
-    });
+    try {
+      const created = await client.create({
+        asset: "USDC",
+        amount: rawAmount,
+        ttlSeconds,
+        mode: "standard",
+      });
+      spendGuard.commit(reservation.id);
 
-    sessionSpentRaw += rawAmount;
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              claimUrl: created.claimUrl,
-              linkPda: created.linkPda,
-              amountUsdc: formatAssetAmount(rawAmount, "USDC"),
-              expiresAt: created.expiresAt,
-              signature: created.signature,
-              explorerTxUrl: getExplorerTxUrl(created.signature),
-              cluster: getClusterLabel(),
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    };
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                claimUrl: created.claimUrl,
+                linkPda: created.linkPda,
+                amountUsdc: formatAssetAmount(rawAmount, "USDC"),
+                expiresAt: created.expiresAt,
+                signature: created.signature,
+                explorerTxUrl: getExplorerTxUrl(created.signature),
+                cluster: getClusterLabel(),
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (err) {
+      spendGuard.release(reservation.id);
+      throw err;
+    }
   }
 
   if (name === "verify_claim_link") {

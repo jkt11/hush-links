@@ -9,7 +9,8 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "rm -rf dist && esbuild src/index.ts --bundle --format=esm --platform=node --banner:js=\"#!/usr/bin/env node\" --external:@solana/web3.js --external:@solana/spl-token --external:@modelcontextprotocol/sdk --external:zod --outfile=dist/index.js && chmod +x dist/index.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/spend-guard.test.ts"
   },
   "dependencies": {
     "@hushsend/sdk": "*",

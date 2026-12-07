@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Keypair, Transaction } from "@solana/web3.js";
 import {
   createHushClient,
@@ -10,6 +12,8 @@ export interface McpServerConfig {
   rpcUrl: string;
   baseUrl: string;
   relayerUrl: string;
+  stateDbPath: string;
+  windowSeconds: number;
   maxPerLinkRaw: bigint;
   maxSessionRaw: bigint;
   signer?: LinkSigner;
@@ -53,6 +57,11 @@ export function loadConfig(): McpServerConfig {
   const relayerUrl =
     process.env.HUSHSEND_RELAYER_URL?.trim() || `${baseUrl}/api/claim`;
 
+  const stateDbPath =
+    process.env.HUSHSEND_MCP_STATE_DB?.trim() ||
+    path.join(os.homedir(), ".hushsend", "mcp-spend.sqlite");
+
+  const windowSeconds = Number(process.env.HUSHSEND_MCP_WINDOW_SECONDS || "86400");
   const maxPerLinkUsdc = process.env.HUSHSEND_MCP_MAX_PER_LINK_USDC || "10";
   const maxSessionUsdc = process.env.HUSHSEND_MCP_MAX_SESSION_USDC || "50";
 
@@ -62,6 +71,8 @@ export function loadConfig(): McpServerConfig {
     rpcUrl,
     baseUrl,
     relayerUrl,
+    stateDbPath,
+    windowSeconds: Number.isFinite(windowSeconds) && windowSeconds > 0 ? windowSeconds : 86_400,
     maxPerLinkRaw: parseAssetAmount(maxPerLinkUsdc, "USDC"),
     maxSessionRaw: parseAssetAmount(maxSessionUsdc, "USDC"),
     signer: kp ? keypairToSigner(kp) : undefined,
