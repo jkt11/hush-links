@@ -32,7 +32,7 @@ HushSend solves all three with a non-custodial Anchor escrow vault, client-side 
 
 ---
 
-## TypeScript SDK Quickstart (`src/lib/hush-links.ts`)
+## TypeScript SDK Quickstart (`@hushsend/sdk`)
 
 Use `createHushClient()` with `rpcUrl` (or a custom `Connection`), a `LinkSigner` (`publicKey` and `signTransaction`), and optional relayer settings (`relayerUrl`, `relayerTimeoutMs`, `baseUrl`).
 
@@ -41,7 +41,7 @@ import {
   createHushClient,
   HushRelayerError,
   type LinkSigner,
-} from "./src/lib/hush-links";
+} from "@hushsend/sdk";
 
 const signer: LinkSigner = {
   publicKey: walletPublicKey,
@@ -137,6 +137,33 @@ See `examples/ai-agent/create-and-claim.ts`, `examples/ai-agent/mcp-tool.ts`, `e
 
 ---
 
+## AI Agent Payout MCP Server (`@hushsend/mcp-server`)
+
+Standalone `stdio` MCP server (`packages/mcp-server`) for creating and verifying gasless USDC claim links with bounded per-link and per-session spend caps.
+
+- **Tools:** `create_usdc_claim_link`, `verify_claim_link`, `check_relayer_health`
+- **Spend caps:** `HUSHSEND_MCP_MAX_PER_LINK_USDC` (default `10`), `HUSHSEND_MCP_MAX_SESSION_USDC` (default `50`)
+
+```json
+{
+  "mcpServers": {
+    "hushsend": {
+      "command": "node",
+      "args": [
+        "packages/mcp-server/dist/index.js"
+      ],
+      "env": {
+        "HUSHSEND_PAYER_KEYPAIR_PATH": "/path/to/payer-keypair.json",
+        "HUSHSEND_MCP_MAX_PER_LINK_USDC": "10",
+        "HUSHSEND_MCP_MAX_SESSION_USDC": "50"
+      }
+    }
+  }
+}
+```
+
+---
+
 ## Security & Relayer Hardening
 
 - **Non-Custodial Escrow:** Funds sit in `hush_links` PDAs verified on-chain against `claim_authority` (claims) or `maker` (recalls). Operators cannot freeze or redirect funds.
@@ -156,8 +183,10 @@ HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relaye
 ## Layout & Build
 
 - `contracts/programs/hush_links` & `contracts/tests/hush_links.ts`: Anchor program and tests.
+- `packages/sdk`: Standalone `@hushsend/sdk` TypeScript package (ESM/CJS + types).
+- `packages/mcp-server`: Standalone `@hushsend/mcp-server` `stdio` MCP server for AI agent payouts.
 - `src/app/` & `src/app/api/claim/route.ts`: Next.js UI (`/`, `/c/[id]`, `/recall`, `/info`) and gasless relayer.
-- `src/lib/hush-links.ts` & `src/lib/solana-relayer-guard/`: SDK and SQLite WAL guard.
+- `src/lib/solana-relayer-guard/`: SQLite WAL concurrency and float-floor relayer guard.
 
 
 ### Local Setup & Tests
