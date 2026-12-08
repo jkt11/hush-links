@@ -1,5 +1,7 @@
 # HushSend (`hush-links`)
 
+[![CI](https://github.com/jkt11/hush-links/actions/workflows/ci.yml/badge.svg)](https://github.com/jkt11/hush-links/actions/workflows/ci.yml)
+
 Open-source (MIT) non-custodial escrow payout infrastructure on Solana.
 
 HushSend provides a permissionless Anchor escrow primitive, TypeScript SDK, and guarded gasless relayer that let applications, payout operators, and AI agents send SOL or USDC via shareable links or pasteable Claim Codes without needing the recipient wallet address upfront. Recipients claim gaslessly (with 0 SOL for network fees) via `/api/claim` into any Solana wallet or compatible exchange deposit address, and senders can recall unclaimed funds at any time.
