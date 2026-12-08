@@ -1,6 +1,6 @@
 # Token-2022 Confidential Balances MVP (`ADR-002`)
 
-Isolated prototype validating Python/TypeScript Point-Of-Concept for HushSend without modifying `contracts/programs/hush_links`.
+Isolated prototype validating Token-2022 Confidential Balances (`@solana/kit` + `@solana-program/token-2022/confidential` + `@solana/zk-sdk`) for HushSend without modifying `contracts/programs/hush_links`.
 
 ## Validated Devnet Run
 
