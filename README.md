@@ -182,6 +182,7 @@ HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relaye
 - **Phase 1 — Core Protocol & Relayer Infrastructure:** Mainnet Anchor program deployment, MIT-licensed escrow contracts, TypeScript SDK, and production `solana-relayer-guard` reference relayer.
 - **Phase 2 — Browser Wallet & Off-Ramp Rails:** Client-side browser-wallet claim and outbound transfer flows, plus pluggable open-source fiat off-ramp adapters.
 - **Phase 3 — Social Claims & Mainnet Scale:** Non-custodial social-handle claim flows and Mainnet settlement hardening.
+- **Phase 4 — Opt-In Confidential Amounts ([ADR-002](docs/ADR-002-confidential-payments.md)):** Encrypted payment balances and transfers via Token-2022 Confidential Balances (Twisted ElGamal + ZK range/equality proofs) with optional mint-level auditor visibility.
 
 ---
 
