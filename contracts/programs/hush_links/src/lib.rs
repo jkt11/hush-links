@@ -134,6 +134,7 @@ pub mod hush_links {
         relayer_fee: Option<u64>,
     ) -> Result<()> {
         let link = &ctx.accounts.hush_link;
+        require!(!link.is_confidential, HushError::InvalidAssetType);
         let now = Clock::get()?.unix_timestamp;
         require!(now <= link.expires_at, HushError::LinkExpired);
         require!(
@@ -248,6 +249,7 @@ pub mod hush_links {
 
     pub fn cancel_spl_link(ctx: Context<CancelSplLink>) -> Result<()> {
         let link = &ctx.accounts.hush_link;
+        require!(!link.is_confidential, HushError::InvalidAssetType);
         let now = Clock::get()?.unix_timestamp;
         require!(
             link.mint == Some(ctx.accounts.mint.key()),
@@ -291,6 +293,138 @@ pub mod hush_links {
     }
 }
 
+
+    pub fn create_confidential_link(
+        ctx: Context<CreateConfidentialLink>,
+        claim_pubkey: Pubkey,
+        amount: u64,
+        expires_at: i64,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(expires_at > now, HushError::InvalidExpiry);
+        require!(amount >= MIN_SPL_AMOUNT, HushError::AmountBelowMinimum);
+
+        let link = &mut ctx.accounts.hush_link;
+        link.maker = ctx.accounts.maker.key();
+        link.claim_pubkey = claim_pubkey;
+        link.mint = Some(ctx.accounts.mint.key());
+        link.amount = amount;
+        link.expires_at = expires_at;
+        link.bump = ctx.bumps.hush_link;
+        link.is_confidential = true;
+
+        let vault_info = ctx.accounts.vault_ata.to_account_info();
+        let vault_data = vault_info.try_borrow_data()?;
+        require!(!vault_data.is_empty(), HushError::InvalidConfidentialVault);
+        Ok(())
+    }
+
+    pub fn claim_confidential_link<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimConfidentialLink<'info>>,
+        confidential_transfer_ix_data: Vec<u8>,
+    ) -> Result<()> {
+        let link = &ctx.accounts.hush_link;
+        let now = Clock::get()?.unix_timestamp;
+        require!(link.is_confidential, HushError::InvalidAssetType);
+        require!(now <= link.expires_at, HushError::LinkExpired);
+        require!(link.mint == Some(ctx.accounts.mint.key()), HushError::InvalidMint);
+        require!(!confidential_transfer_ix_data.is_empty(), HushError::InvalidConfidentialProofAccounts);
+
+        let claim_key = link.claim_pubkey;
+        let bump_seed = [link.bump];
+        let signer_seeds: &[&[&[u8]]] = &[&[b"hush_link", claim_key.as_ref(), &bump_seed]];
+
+        let mut metas = vec![
+            AccountMeta::new(ctx.accounts.vault_ata.key(), false),
+            AccountMeta::new_readonly(ctx.accounts.mint.key(), false),
+            AccountMeta::new(ctx.accounts.recipient_ata.key(), false),
+            AccountMeta::new_readonly(ctx.accounts.hush_link.key(), true),
+        ];
+        let mut infos = vec![
+            ctx.accounts.vault_ata.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.recipient_ata.to_account_info(),
+            ctx.accounts.hush_link.to_account_info(),
+            ctx.accounts.token_program.to_account_info(),
+        ];
+        for acc in ctx.remaining_accounts.iter() {
+            metas.push(if acc.is_writable { AccountMeta::new(*acc.key, acc.is_signer) } else { AccountMeta::new_readonly(*acc.key, acc.is_signer) });
+            infos.push(acc.clone());
+        }
+        anchor_lang::solana_program::program::invoke_signed(
+            &anchor_lang::solana_program::instruction::Instruction {
+                program_id: ctx.accounts.token_program.key(),
+                accounts: metas,
+                data: confidential_transfer_ix_data,
+            },
+            &infos,
+            signer_seeds,
+        )?;
+        close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            CloseAccount {
+                account: ctx.accounts.vault_ata.to_account_info(),
+                destination: ctx.accounts.fee_payer.to_account_info(),
+                authority: ctx.accounts.hush_link.to_account_info(),
+            },
+            signer_seeds,
+        ))?;
+        Ok(())
+    }
+
+    pub fn cancel_confidential_link<'info>(
+        ctx: Context<'_, '_, '_, 'info, CancelConfidentialLink<'info>>,
+        confidential_recall_ix_data: Vec<u8>,
+    ) -> Result<()> {
+        let link = &ctx.accounts.hush_link;
+        let now = Clock::get()?.unix_timestamp;
+        require!(link.is_confidential, HushError::InvalidAssetType);
+        require!(link.mint == Some(ctx.accounts.mint.key()), HushError::InvalidMint);
+        require!(ctx.accounts.caller.key() == link.maker || now > link.expires_at, HushError::UnauthorizedCancel);
+        require!(!confidential_recall_ix_data.is_empty(), HushError::InvalidConfidentialProofAccounts);
+
+        let claim_key = link.claim_pubkey;
+        let bump_seed = [link.bump];
+        let signer_seeds: &[&[&[u8]]] = &[&[b"hush_link", claim_key.as_ref(), &bump_seed]];
+
+        let mut metas = vec![
+            AccountMeta::new(ctx.accounts.vault_ata.key(), false),
+            AccountMeta::new_readonly(ctx.accounts.mint.key(), false),
+            AccountMeta::new(ctx.accounts.maker_ata.key(), false),
+            AccountMeta::new_readonly(ctx.accounts.hush_link.key(), true),
+        ];
+        let mut infos = vec![
+            ctx.accounts.vault_ata.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.maker_ata.to_account_info(),
+            ctx.accounts.hush_link.to_account_info(),
+            ctx.accounts.token_program.to_account_info(),
+        ];
+        for acc in ctx.remaining_accounts.iter() {
+            metas.push(if acc.is_writable { AccountMeta::new(*acc.key, acc.is_signer) } else { AccountMeta::new_readonly(*acc.key, acc.is_signer) });
+            infos.push(acc.clone());
+        }
+        anchor_lang::solana_program::program::invoke_signed(
+            &anchor_lang::solana_program::instruction::Instruction {
+                program_id: ctx.accounts.token_program.key(),
+                accounts: metas,
+                data: confidential_recall_ix_data,
+            },
+            &infos,
+            signer_seeds,
+        )?;
+        close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            CloseAccount {
+                account: ctx.accounts.vault_ata.to_account_info(),
+                destination: ctx.accounts.maker.to_account_info(),
+                authority: ctx.accounts.hush_link.to_account_info(),
+            },
+            signer_seeds,
+        ))?;
+        Ok(())
+    }
+
 fn calculate_fee(amount: u64, min_fee: u64) -> Result<u64> {
     let bps_fee = amount
         .checked_mul(FEE_BPS)
@@ -309,6 +443,7 @@ pub struct HushLink {
     pub amount: u64,
     pub expires_at: i64,
     pub bump: u8,
+    pub is_confidential: bool,
 }
 
 #[derive(Accounts)]
@@ -489,6 +624,60 @@ pub struct CancelSplLink<'info> {
     pub system_program: Program<'info, System>,
 }
 
+
+#[derive(Accounts)]
+#[instruction(claim_pubkey: Pubkey)]
+pub struct CreateConfidentialLink<'info> {
+    #[account(mut)]
+    pub maker: Signer<'info>,
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(mut, associated_token::mint = mint, associated_token::authority = maker, associated_token::token_program = token_program)]
+    pub maker_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(init, payer = maker, space = 8 + HushLink::INIT_SPACE, seeds = [b"hush_link", claim_pubkey.as_ref()], bump)]
+    pub hush_link: Account<'info, HushLink>,
+    #[account(init, payer = maker, associated_token::mint = mint, associated_token::authority = hush_link, associated_token::token_program = token_program)]
+    pub vault_ata: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimConfidentialLink<'info> {
+    #[account(mut)]
+    pub fee_payer: Signer<'info>,
+    pub claim_authority: Signer<'info>,
+    #[account(mut)]
+    /// CHECK: Verified via has_one = maker
+    pub maker: UncheckedAccount<'info>,
+    /// CHECK: Recipient address
+    pub recipient: UncheckedAccount<'info>,
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(mut, close = maker, has_one = maker, seeds = [b"hush_link", claim_authority.key().as_ref()], bump = hush_link.bump)]
+    pub hush_link: Account<'info, HushLink>,
+    #[account(mut, associated_token::mint = mint, associated_token::authority = hush_link, associated_token::token_program = token_program)]
+    pub vault_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(mut, associated_token::mint = mint, associated_token::authority = recipient, associated_token::token_program = token_program)]
+    pub recipient_ata: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
+}
+
+#[derive(Accounts)]
+pub struct CancelConfidentialLink<'info> {
+    pub caller: Signer<'info>,
+    #[account(mut)]
+    /// CHECK: Verified via has_one = maker
+    pub maker: UncheckedAccount<'info>,
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(mut, associated_token::mint = mint, associated_token::authority = maker, associated_token::token_program = token_program)]
+    pub maker_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(mut, close = maker, has_one = maker, seeds = [b"hush_link", hush_link.claim_pubkey.as_ref()], bump = hush_link.bump)]
+    pub hush_link: Account<'info, HushLink>,
+    #[account(mut, associated_token::mint = mint, associated_token::authority = hush_link, associated_token::token_program = token_program)]
+    pub vault_ata: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
+}
+
 #[error_code]
 pub enum HushError {
     #[msg("Expiration timestamp must be in the future")]
@@ -513,4 +702,8 @@ pub enum HushError {
     InvalidRelayerAta,
     #[msg("Arithmetic overflow or underflow")]
     MathOverflow,
+    #[msg("Invalid confidential vault account")]
+    InvalidConfidentialVault,
+    #[msg("Missing or invalid confidential proof accounts/data")]
+    InvalidConfidentialProofAccounts,
 }
