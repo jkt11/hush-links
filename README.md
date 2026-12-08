@@ -195,6 +195,7 @@ HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relaye
 - `packages/mcp-server`: Standalone `@hushsend/mcp-server` `stdio` MCP server for AI agent payouts.
 - `src/app/` & `src/app/api/claim/route.ts`: Next.js UI (`/`, `/c/[id]`, `/recall`, `/info`) and gasless relayer.
 - `src/lib/solana-relayer-guard/`: SQLite WAL concurrency and float-floor relayer guard.
+- `experiments/confidential-mvp/`: Experimental Token-2022 Confidential Balances harness (Devnet deposit, claim, withdrawal, and sender recall; not yet exposed in the hosted UI or production `@hushsend/sdk`).
 
 
 ### Local Setup & Tests
