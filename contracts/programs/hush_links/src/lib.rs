@@ -291,8 +291,6 @@ pub mod hush_links {
 
         Ok(())
     }
-}
-
 
     pub fn create_confidential_link(
         ctx: Context<CreateConfidentialLink>,
@@ -424,6 +422,7 @@ pub mod hush_links {
         ))?;
         Ok(())
     }
+}
 
 fn calculate_fee(amount: u64, min_fee: u64) -> Result<u64> {
     let bps_fee = amount

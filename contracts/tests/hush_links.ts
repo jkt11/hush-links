@@ -9,6 +9,7 @@ import {
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   createMint,
   getAccount,
   getAssociatedTokenAddressSync,
@@ -404,5 +405,228 @@ describe("hush_links escrow protocol", () => {
       rejected = String(err).includes("InvalidRelayerAta");
     }
     expect(rejected).to.be.true;
+  });
+  it("creates a confidential link PDA, blocks non-confidential SPL handlers, and enforces cancel/claim guards", async () => {
+    const confMint = await createMint(
+      connection,
+      maker,
+      maker.publicKey,
+      null,
+      6,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const makerConfAta = await getOrCreateAssociatedTokenAccount(
+      connection,
+      maker,
+      confMint,
+      maker.publicKey,
+      false,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+
+    const claimAuthority = Keypair.generate();
+    const recipient = Keypair.generate();
+    const stranger = Keypair.generate();
+    const hushLink = deriveHushLinkPda(program.programId, claimAuthority.publicKey);
+    const vaultAta = getAssociatedTokenAddressSync(
+      confMint,
+      hushLink,
+      true,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const recipientAta = await getOrCreateAssociatedTokenAccount(
+      connection,
+      maker,
+      confMint,
+      recipient.publicKey,
+      false,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const treasuryAta = getAssociatedTokenAddressSync(
+      confMint,
+      TREASURY_PUBKEY,
+      true,
+      TOKEN_2022_PROGRAM_ID
+    );
+
+    const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
+    await program.methods
+      .createConfidentialLink(claimAuthority.publicKey, new anchor.BN(2_000_000), expiresAt)
+      .accounts({
+        maker: maker.publicKey,
+        mint: confMint,
+        makerAta: makerConfAta.address,
+        hushLink,
+        vaultAta,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+
+    const linkAcct: any = await (program.account as any).hushLink.fetch(hushLink);
+    expect(linkAcct.isConfidential).to.be.true;
+    expect(linkAcct.maker.toBase58()).to.equal(maker.publicKey.toBase58());
+
+    // 1. Legacy claimSplLink must reject confidential links
+    let rejectedLegacyClaim = false;
+    try {
+      await program.methods
+        .claimSplLink(null)
+        .accounts({
+          feePayer: relayer.publicKey,
+          claimAuthority: claimAuthority.publicKey,
+          maker: maker.publicKey,
+          recipient: recipient.publicKey,
+          treasury: TREASURY_PUBKEY,
+          mint: confMint,
+          hushLink,
+          vaultAta,
+          recipientAta: recipientAta.address,
+          treasuryAta,
+          relayerAta: null,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([relayer, claimAuthority])
+        .rpc();
+    } catch (err: any) {
+      rejectedLegacyClaim = String(err).includes("InvalidAssetType");
+    }
+    expect(rejectedLegacyClaim).to.be.true;
+
+    // 2. Stranger cannot cancel before expiry
+    let rejectedStrangerCancel = false;
+    try {
+      await program.methods
+        .cancelConfidentialLink(Buffer.from([27, 7]))
+        .accounts({
+          caller: stranger.publicKey,
+          maker: maker.publicKey,
+          mint: confMint,
+          makerAta: makerConfAta.address,
+          hushLink,
+          vaultAta,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        })
+        .signers([stranger])
+        .rpc();
+    } catch (err: any) {
+      rejectedStrangerCancel = String(err).includes("UnauthorizedCancel");
+    }
+    expect(rejectedStrangerCancel).to.be.true;
+
+    // 3. Empty confidential proof data is rejected
+    let rejectedEmptyProof = false;
+    try {
+      await program.methods
+        .claimConfidentialLink(Buffer.alloc(0))
+        .accounts({
+          feePayer: relayer.publicKey,
+          claimAuthority: claimAuthority.publicKey,
+          maker: maker.publicKey,
+          recipient: recipient.publicKey,
+          mint: confMint,
+          hushLink,
+          vaultAta,
+          recipientAta: recipientAta.address,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        })
+        .signers([relayer, claimAuthority])
+        .rpc();
+    } catch (err: any) {
+      rejectedEmptyProof = String(err).includes("InvalidConfidentialProofAccounts");
+    }
+    expect(rejectedEmptyProof).to.be.true;
+  });
+
+  it("enforces expiry on claim_confidential_link", async () => {
+    const confMint = await createMint(
+      connection,
+      maker,
+      maker.publicKey,
+      null,
+      6,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const makerConfAta = await getOrCreateAssociatedTokenAccount(
+      connection,
+      maker,
+      confMint,
+      maker.publicKey,
+      false,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const claimAuthority = Keypair.generate();
+    const recipient = Keypair.generate();
+    const hushLink = deriveHushLinkPda(program.programId, claimAuthority.publicKey);
+    const vaultAta = getAssociatedTokenAddressSync(
+      confMint,
+      hushLink,
+      true,
+      TOKEN_2022_PROGRAM_ID
+    );
+    const recipientAta = await getOrCreateAssociatedTokenAccount(
+      connection,
+      maker,
+      confMint,
+      recipient.publicKey,
+      false,
+      undefined,
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+
+    const shortExpiry = new anchor.BN(Math.floor(Date.now() / 1000) + 2);
+    await program.methods
+      .createConfidentialLink(claimAuthority.publicKey, new anchor.BN(2_000_000), shortExpiry)
+      .accounts({
+        maker: maker.publicKey,
+        mint: confMint,
+        makerAta: makerConfAta.address,
+        hushLink,
+        vaultAta,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+
+    await new Promise((r) => setTimeout(r, 3500));
+
+    let rejectedExpired = false;
+    try {
+      await program.methods
+        .claimConfidentialLink(Buffer.from([27, 7]))
+        .accounts({
+          feePayer: relayer.publicKey,
+          claimAuthority: claimAuthority.publicKey,
+          maker: maker.publicKey,
+          recipient: recipient.publicKey,
+          mint: confMint,
+          hushLink,
+          vaultAta,
+          recipientAta: recipientAta.address,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        })
+        .signers([relayer, claimAuthority])
+        .rpc();
+    } catch (err: any) {
+      rejectedExpired = String(err).includes("LinkExpired");
+    }
+    expect(rejectedExpired).to.be.true;
   });
 });
