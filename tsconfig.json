@@ -38,6 +38,8 @@
   "exclude": [
     "node_modules",
     "contracts",
-    "examples"
+    "examples",
+    "experiments",
+    "packages"
   ]
 }
