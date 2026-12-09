@@ -175,7 +175,7 @@ Run directly via `npx` (requires Node.js `>=22.5.0` for built-in atomic SQLite `
 
 - **Non-Custodial Escrow:** Funds sit in `hush_links` PDAs verified on-chain against `claim_authority` (claims) or `maker` (recalls). Operators cannot freeze or redirect funds.
 - **Client-Side Secrets:** URL `#fragment` keys and `Secret B` stay in the client and never hit `/api/claim`.
-- **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators, `ComputeBudget`, mint allowlist, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and spend tracking).
+- **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators (`claim_link`, `claim_spl_link`, `claim_confidential_link`), `ComputeBudget`, mint allowlist, confidential proof context accounts, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and multi-step spend tracking).
 
 ## Open-Core Architecture & Roadmap
 
@@ -184,7 +184,24 @@ HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relaye
 - **Phase 1 — Core Protocol & Relayer Infrastructure:** Mainnet Anchor program deployment, MIT-licensed escrow contracts, TypeScript SDK, and production `solana-relayer-guard` reference relayer.
 - **Phase 2 — Browser Wallet & Off-Ramp Rails:** Client-side browser-wallet claim and outbound transfer flows, plus pluggable open-source fiat off-ramp adapters.
 - **Phase 3 — Social Claims & Mainnet Scale:** Non-custodial social-handle claim flows and Mainnet settlement hardening.
-- **Phase 4 — Opt-In Confidential Amounts ([ADR-002](docs/ADR-002-confidential-payments.md)):** Encrypted payment balances and transfers via Token-2022 Confidential Balances (Twisted ElGamal + ZK range/equality proofs) with optional mint-level auditor visibility.
+- **Phase 4 — Opt-In Confidential Amounts ([ADR-002](docs/ADR-002-confidential-payments.md)):** Encrypted payment balances and transfers via Token-2022 Confidential Balances (Twisted ElGamal + ZK range/equality proofs) with Anchor CPI escrow settlement (`claim_confidential_link`, `cancel_confidential_link`) and optional mint-level auditor visibility.
+
+---
+
+## Token-2022 Confidential Transfers (`is_confidential`)
+
+HushSend supports Token-2022 Confidential Balance escrows on-chain (`hush_links`) and across `@hushsend/sdk`, `/api/claim`, `/c/[id]`, and `/recall`:
+
+- **Anchor Vault & CPI Lifecycle (`contracts/programs/hush_links`):**
+  - `create_confidential_link` initializes a confidential `HushLink` PDA (`is_confidential = true`) alongside a Token-2022 vault ATA.
+  - `reallocate_confidential_vault`, `configure_confidential_vault`, and `apply_vault_pending_balance` manage the vault ATA's `ConfidentialTransferAccount` extension via PDA-signed CPI.
+  - `claim_confidential_link` and `cancel_confidential_link` verify `claim_authority` or `maker` / expiry on-chain and execute a PDA-signed Token-2022 `ConfidentialTransfer` CPI (accepting the 3 ZK proof context state accounts in `remaining_accounts`).
+- **SDK & Client Integration (`@hushsend/sdk`, `src/lib/confidential-client.ts`):**
+  - `fetchHushLink()` decodes `isConfidential` and `mint` on `DecodedHushLink`.
+  - `buildClaimConfidentialLinkIx()` and `buildCancelConfidentialLinkIx()` construct Borsh-encoded CPI instructions with the 3 proof context accounts.
+  - `/c/[id]` and `/recall` detect confidential links (`isConfidential`), surface `pendingBalanceApplied` status, and guide recipients/makers through applying pending confidential balances (`applyPendingBalance`) to make claimed funds spendable.
+- **Devnet CPI Verification (`experiments/confidential-mvp/src/anchor-cpi-demo.ts`):**
+  - End-to-end Devnet harness demonstrating confidential mint creation, vault reallocation/configuration, deposit, pending balance application, CPI claim, and CPI recall.
 
 ---
 
@@ -195,7 +212,8 @@ HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relaye
 - `packages/mcp-server`: Standalone `@hushsend/mcp-server` `stdio` MCP server for AI agent payouts.
 - `src/app/` & `src/app/api/claim/route.ts`: Next.js UI (`/`, `/c/[id]`, `/recall`, `/info`) and gasless relayer.
 - `src/lib/solana-relayer-guard/`: SQLite WAL concurrency and float-floor relayer guard.
-- `experiments/confidential-mvp/`: Experimental Token-2022 Confidential Balances harness (Devnet deposit, claim, withdrawal, and sender recall; not yet exposed in the hosted UI or production `@hushsend/sdk`).
+- `src/lib/confidential-client.ts`: Client-side confidential link detection, proof-account helpers, and two-stage pending balance state helpers.
+- `experiments/confidential-mvp/`: Token-2022 Confidential Balances and Anchor CPI end-to-end Devnet harness (`src/anchor-cpi-demo.ts`).
 
 
 ### Local Setup & Tests
