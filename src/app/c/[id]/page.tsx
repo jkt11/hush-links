@@ -21,6 +21,10 @@ import {
 } from "@/lib/hush-links";
 import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
 import { isValidSolanaAddress } from "@/lib/solana";
+import {
+  PreparedConfidentialPayload,
+  runConfidentialClaimFlow,
+} from "@/lib/confidential-client";
 
 type Avenue = "instant" | "wallet" | "exchange" | "fiat";
 
@@ -35,6 +39,10 @@ export default function ClaimPage() {
   const [customAddress, setCustomAddress] = useState("");
   const [exchangeName, setExchangeName] = useState("Binance");
   const [claiming, setClaiming] = useState(false);
+  const [confStage, setConfStage] = useState<"idle" | "claiming" | "applying_pending" | "completed">("idle");
+  const [confPayloadHex, setConfPayloadHex] = useState("");
+  const [confProofAccountsRaw, setConfProofAccountsRaw] = useState("");
+  const [pendingApplied, setPendingApplied] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [claimedResult, setClaimedResult] = useState<{
@@ -138,6 +146,74 @@ export default function ClaimPage() {
 
     setClaiming(true);
     try {
+      if (linkData.isConfidential) {
+        if (!linkData.mint) {
+          throw new Error("Confidential link is missing token mint.");
+        }
+        const cleanHex = confPayloadHex.trim().replace(/^0x/i, "");
+        if (!cleanHex || cleanHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleanHex)) {
+          throw new Error("Provide a valid hex-encoded confidential transfer instruction payload.");
+        }
+        const instructionData = new Uint8Array(
+          cleanHex.match(/.{1,2}/g)!.map((b) => parseInt(b, 16))
+        );
+        const addrs = confProofAccountsRaw
+          .split(/[\s,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (addrs.length !== 3) {
+          throw new Error("Provide exactly 3 proof context public keys separated by commas or whitespace.");
+        }
+        const prepared: PreparedConfidentialPayload = {
+          instructionData,
+          proofContextAccounts: [
+            new PublicKey(addrs[0]),
+            new PublicKey(addrs[1]),
+            new PublicKey(addrs[2]),
+          ],
+        };
+        if (isTwoChannel) {
+          setSecretB("");
+        }
+
+        const confRes = await runConfidentialClaimFlow({
+          connection,
+          claimKeypair: claimKp,
+          maker: linkData.maker,
+          recipient: recipientPubkey,
+          mint: linkData.mint,
+          prepared,
+          onStageChange: (st) => setConfStage(st),
+          buildApplyPendingBalanceIx: async () => {
+            throw new Error(
+              "Confidential claim settled; run Token-2022 applyPendingBalance in your confidential client helper to credit available balance."
+            );
+          },
+          signApplyPendingTx: async (applyTx) => applyTx,
+        }).catch((applyErr: unknown) => {
+          const msg = applyErr instanceof Error ? applyErr.message : "";
+          const sigMatch = msg.match(/[1-9A-HJ-NP-Za-km-z]{87,88}/);
+          if (sigMatch) {
+            setPendingApplied(false);
+            return {
+              claimSignature: sigMatch[0],
+              applyPendingSignature: "",
+              pendingBalanceApplied: false,
+            };
+          }
+          throw applyErr;
+        });
+
+        setPendingApplied(confRes.pendingBalanceApplied);
+        setClaimedResult({
+          signature: confRes.claimSignature,
+          recipient: recipientPubkey.toBase58(),
+          instantSecret,
+          asset: linkData.asset,
+        });
+        return;
+      }
+
       const metaRes = await fetch("/api/claim");
       const meta = await metaRes.json();
       if (!meta.feePayer) throw new Error("Relayer offline");
@@ -382,6 +458,31 @@ export default function ClaimPage() {
             </div>
           )}
 
+          {linkData.isConfidential && (
+            <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] space-y-2.5">
+              <div className="text-[12px] font-bold text-[#17231C]">Confidential Claim Payload &amp; 3 Proof Context Accounts</div>
+              <input
+                type="text"
+                value={confPayloadHex}
+                onChange={(e) => setConfPayloadHex(e.target.value)}
+                placeholder="Hex confidential transfer instruction bytes (0x...)"
+                className="w-full bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3.5 py-2.5 font-mono-tabular text-[12px] text-[#17231C] outline-none"
+              />
+              <input
+                type="text"
+                value={confProofAccountsRaw}
+                onChange={(e) => setConfProofAccountsRaw(e.target.value)}
+                placeholder="3 proof context pubkeys (comma or space separated)"
+                className="w-full bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3.5 py-2.5 font-mono-tabular text-[12px] text-[#17231C] outline-none"
+              />
+              {confStage !== "idle" && (
+                <div className="text-[12px] font-medium text-[#00C076]">
+                  Stage: {confStage === "claiming" ? "1/2 Claiming confidential transfer" : confStage === "applying_pending" ? "2/2 Applying pending balance" : "Completed"}
+                </div>
+              )}
+            </div>
+          )}
+
           {error && <div className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[13px] font-medium text-[#DC2626]">{error}</div>}
 
           <button type="submit" disabled={claiming || avenue === "fiat"}
@@ -401,6 +502,18 @@ export default function ClaimPage() {
             <div className="text-[#5C6661] font-medium">Destination Address</div>
             <div className="font-mono-tabular font-semibold break-all text-[#17231C]">{claimedResult.recipient}</div>
           </div>
+
+          {pendingApplied !== null && (
+            <div className={`p-3.5 rounded-2xl border text-[12px] font-medium ${
+              pendingApplied
+                ? "bg-[#E7F7F0] border-[#00C076]/30 text-[#17231C]"
+                : "bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]"
+            }`}>
+              {pendingApplied
+                ? "Confidential pending balance applied to available balance."
+                : "Claim settled on-chain with pendingBalanceApplied: false. Apply pending balance on the destination Token-2022 account to credit available balance."}
+            </div>
+          )}
 
           {claimedResult.instantSecret && (
             <>

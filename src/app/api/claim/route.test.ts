@@ -263,3 +263,161 @@ test("POST handles pre-broadcast RPC_TIMEOUT and post-broadcast lock state", asy
     env.cleanup();
   }
 });
+
+function buildClaimConfidentialTx(
+  relayerPubkey: PublicKey,
+  claimKeypair: Keypair,
+  options?: {
+    mint?: PublicKey;
+    proofCount?: number;
+  }
+) {
+  const meta = (idl as { instructions: IdlIxMeta[] }).instructions.find(
+    (ix) => ix.name === "claim_confidential_link"
+  );
+  assert.ok(meta, "claim_confidential_link missing from IDL");
+
+  const [linkPda] = deriveHushLinkPda(claimKeypair.publicKey);
+  const maker = Keypair.generate().publicKey;
+  const recipient = Keypair.generate().publicKey;
+  const mint =
+    options?.mint ??
+    new PublicKey("4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU");
+  const proofCount = options?.proofCount ?? 3;
+
+  const keys = (meta.accounts || []).map((acc, idx) => {
+    let pubkey = Keypair.generate().publicKey;
+    if (idx === 0) pubkey = relayerPubkey;
+    else if (idx === 1) pubkey = claimKeypair.publicKey;
+    else if (idx === 2) pubkey = maker;
+    else if (idx === 3) pubkey = recipient;
+    else if (idx === 4) pubkey = mint;
+    else if (idx === 5) pubkey = linkPda;
+
+    return {
+      pubkey,
+      isSigner: Boolean(acc.signer),
+      isWritable: Boolean(acc.writable),
+    };
+  });
+
+  for (let i = 0; i < proofCount; i++) {
+    keys.push({
+      pubkey: Keypair.generate().publicKey,
+      isSigner: false,
+      isWritable: true,
+    });
+  }
+
+  const payload = Buffer.from([1, 2, 3, 4]);
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(payload.length, 0);
+  const data = Buffer.concat([Buffer.from(meta.discriminator), lenBuf, payload]);
+
+  const ix = new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys,
+    data,
+  });
+
+  const tx = new Transaction({
+    feePayer: relayerPubkey,
+    recentBlockhash: "11111111111111111111111111111111",
+  }).add(ix);
+
+  tx.partialSign(claimKeypair);
+  return tx.serialize({ requireAllSignatures: false }).toString("base64");
+}
+
+test("POST validates claim_confidential_link mint, 3 proof accounts, and pendingBalanceApplied flag", async () => {
+  const env = createTempEnv(100, 100);
+  const origGetBalance = Connection.prototype.getBalance;
+  const origGetAccountInfo = Connection.prototype.getAccountInfo;
+  const origSimulate = Connection.prototype.simulateTransaction;
+  const origSendRaw = Connection.prototype.sendRawTransaction;
+  const origConfirm = Connection.prototype.confirmTransaction;
+
+  try {
+    const route = await loadFreshRoute(env.dir, "conf_claim");
+
+    // 1. Reject fewer than 3 proof context accounts
+    const badProofTx = buildClaimConfidentialTx(
+      env.relayer.publicKey,
+      Keypair.generate(),
+      { proofCount: 2 }
+    );
+    const badProofRes = await route.POST(
+      makePost(
+        "http://localhost/api/claim",
+        { transaction: badProofTx },
+        "198.51.100.41"
+      )
+    );
+    assert.equal(badProofRes.status, 400);
+    const badProofBody = (await badProofRes.json()) as { code?: string };
+    assert.equal(badProofBody.code, "MALFORMED_ACCOUNTS");
+
+    // 2. Reject non-allowlisted mint
+    const badMintTx = buildClaimConfidentialTx(
+      env.relayer.publicKey,
+      Keypair.generate(),
+      { mint: Keypair.generate().publicKey, proofCount: 3 }
+    );
+    const badMintRes = await route.POST(
+      makePost(
+        "http://localhost/api/claim",
+        { transaction: badMintTx },
+        "198.51.100.42"
+      )
+    );
+    assert.equal(badMintRes.status, 400);
+    const badMintBody = (await badMintRes.json()) as { code?: string };
+    assert.equal(badMintBody.code, "UNSUPPORTED_MINT");
+
+    // 3. Accept valid confidential claim with 3 proof context accounts and return pendingBalanceApplied: false
+    Connection.prototype.getAccountInfo = async () => ({
+      executable: false,
+      owner: PROGRAM_ID,
+      lamports: 20_000_000,
+      data: Buffer.alloc(120),
+      rentEpoch: 0,
+    });
+    Connection.prototype.getBalance = async () => 100_000_000;
+    Connection.prototype.simulateTransaction = (async () => ({
+      context: { slot: 1 },
+      value: { err: null, logs: [] },
+    })) as unknown as Connection["simulateTransaction"];
+    Connection.prototype.sendRawTransaction = async () => "A".repeat(88);
+    Connection.prototype.confirmTransaction = (async () => ({
+      context: { slot: 1 },
+      value: { err: null },
+    })) as unknown as Connection["confirmTransaction"];
+
+    const okTx = buildClaimConfidentialTx(
+      env.relayer.publicKey,
+      Keypair.generate(),
+      { proofCount: 3 }
+    );
+    const okRes = await route.POST(
+      makePost(
+        "http://localhost/api/claim",
+        { transaction: okTx },
+        "198.51.100.43"
+      )
+    );
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as {
+      signature?: string;
+      pendingBalanceApplied?: boolean;
+    };
+    assert.equal(okBody.signature, "A".repeat(88));
+    assert.equal(okBody.pendingBalanceApplied, false);
+  } finally {
+    Connection.prototype.getBalance = origGetBalance;
+    Connection.prototype.getAccountInfo = origGetAccountInfo;
+    Connection.prototype.simulateTransaction = origSimulate;
+    Connection.prototype.sendRawTransaction = origSendRaw;
+    Connection.prototype.confirmTransaction = origConfirm;
+    env.cleanup();
+  }
+});

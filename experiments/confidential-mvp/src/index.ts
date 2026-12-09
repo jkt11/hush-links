@@ -24,7 +24,7 @@ import {
 import { AeKey, ElGamalKeypair, ElGamalSecretKey } from "@solana/zk-sdk";
 
 const RPC_URL = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
-const KEYPAIR_PATH = process.env.MAKER_KEYPAIR_PATH ?? join(homedir(), ".config", "solana", "devnet-deployer.json");
+const KEYPAIR_PATH = (process.env.MAKER_KEYPAIR_PATH ?? "~/.config/solana/devnet-deployer.json").replace(/^~(?=\/|$)/, homedir());
 const pause = (ms = 1_500) => new Promise((r) => setTimeout(r, ms));
 
 async function deriveKeys(owner: KeyPairSigner) {

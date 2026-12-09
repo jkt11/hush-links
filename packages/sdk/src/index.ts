@@ -79,6 +79,7 @@ export interface DecodedHushLink {
   amount: bigint;
   expiresAt: number;
   bump: number;
+  isConfidential?: boolean;
 }
 
 export interface LinkSigner {
@@ -360,6 +361,8 @@ export async function fetchHushLink(
   offset += 8;
 
   const bump = data[offset];
+  offset += 1;
+  const isConfidential = offset < data.length ? data[offset] === 1 : false;
 
   return {
     pda,
@@ -370,6 +373,7 @@ export async function fetchHushLink(
     amount,
     expiresAt,
     bump,
+    isConfidential,
   };
 }
 
@@ -549,6 +553,122 @@ export function buildClaimSplLinkIx(params: {
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export const TOKEN_2022_PROGRAM_ID = new PublicKey(
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+);
+
+function encodeBorshBytes(data: Uint8Array): Buffer {
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(data.length, 0);
+  return Buffer.concat([lenBuf, Buffer.from(data)]);
+}
+
+export function buildClaimConfidentialLinkIx(params: {
+  feePayer: PublicKey;
+  claimAuthority: PublicKey;
+  maker: PublicKey;
+  recipient: PublicKey;
+  mint: PublicKey;
+  confidentialTransferIxData: Uint8Array;
+  proofContextAccounts: [PublicKey, PublicKey, PublicKey];
+  tokenProgramId?: PublicKey;
+}): TransactionInstruction {
+  if (params.confidentialTransferIxData.length === 0) {
+    throw new Error("confidentialTransferIxData must not be empty");
+  }
+  if (params.proofContextAccounts.length !== 3) {
+    throw new Error(
+      `Expected exactly 3 proof context accounts, got ${params.proofContextAccounts.length}`
+    );
+  }
+
+  const tokenProgramId = params.tokenProgramId ?? TOKEN_2022_PROGRAM_ID;
+  const [hushLink] = deriveHushLinkPda(params.claimAuthority);
+  const vaultAta = getAssociatedTokenAddressSync(params.mint, hushLink, true, tokenProgramId);
+  const recipientAta = getAssociatedTokenAddressSync(
+    params.mint,
+    params.recipient,
+    true,
+    tokenProgramId
+  );
+
+  const disc = getDiscriminator("claim_confidential_link");
+  const data = Buffer.concat([
+    disc,
+    encodeBorshBytes(params.confidentialTransferIxData),
+  ]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.feePayer, isSigner: true, isWritable: true },
+      { pubkey: params.claimAuthority, isSigner: true, isWritable: false },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: params.recipient, isSigner: false, isWritable: false },
+      { pubkey: params.mint, isSigner: false, isWritable: false },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: vaultAta, isSigner: false, isWritable: true },
+      { pubkey: recipientAta, isSigner: false, isWritable: true },
+      { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+      ...params.proofContextAccounts.map((pubkey) => ({
+        pubkey,
+        isSigner: false,
+        isWritable: true,
+      })),
+    ],
+    data,
+  });
+}
+
+export function buildCancelConfidentialLinkIx(params: {
+  caller: PublicKey;
+  maker: PublicKey;
+  mint: PublicKey;
+  claimPubkey: PublicKey;
+  confidentialRecallIxData: Uint8Array;
+  proofContextAccounts: [PublicKey, PublicKey, PublicKey];
+  tokenProgramId?: PublicKey;
+}): TransactionInstruction {
+  if (params.confidentialRecallIxData.length === 0) {
+    throw new Error("confidentialRecallIxData must not be empty");
+  }
+  if (params.proofContextAccounts.length !== 3) {
+    throw new Error(
+      `Expected exactly 3 proof context accounts, got ${params.proofContextAccounts.length}`
+    );
+  }
+
+  const tokenProgramId = params.tokenProgramId ?? TOKEN_2022_PROGRAM_ID;
+  const [hushLink] = deriveHushLinkPda(params.claimPubkey);
+  const vaultAta = getAssociatedTokenAddressSync(params.mint, hushLink, true, tokenProgramId);
+  const makerAta = getAssociatedTokenAddressSync(params.mint, params.maker, true, tokenProgramId);
+
+  const disc = getDiscriminator("cancel_confidential_link");
+  const data = Buffer.concat([
+    disc,
+    encodeBorshBytes(params.confidentialRecallIxData),
+  ]);
+
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: params.caller, isSigner: true, isWritable: true },
+      { pubkey: params.maker, isSigner: false, isWritable: true },
+      { pubkey: params.mint, isSigner: false, isWritable: false },
+      { pubkey: makerAta, isSigner: false, isWritable: true },
+      { pubkey: hushLink, isSigner: false, isWritable: true },
+      { pubkey: vaultAta, isSigner: false, isWritable: true },
+      { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+      ...params.proofContextAccounts.map((pubkey) => ({
+        pubkey,
+        isSigner: false,
+        isWritable: true,
+      })),
     ],
     data,
   });

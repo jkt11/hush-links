@@ -294,3 +294,91 @@ test("enforces atomic rate limits, busy claim locks, and float floor under paral
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("tracks multi-step confidential claim and recall phases with TTL and settlement idempotency", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "relayer-guard-conf-"));
+  const dbPath = path.join(tmpDir, "conf.db");
+  const t0 = 1_700_000_000_000;
+
+  const guard = new SolanaRelayerGuard({
+    dbPath,
+    dailySpendCapLamports: BigInt(40_000_000),
+    minFloatLamports: BigInt(50_000_000),
+    reservationTtlMs: 30_000,
+  });
+
+  try {
+    const prepKey = "pda-conf-1:claim:prep";
+    const cpiKey = "pda-conf-1:claim:cpi";
+
+    assert.equal(
+      guard.reserveConfidentialPhase({
+        stepKey: prepKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "prep_in_flight",
+        lockTtlMs: 10_000,
+        nowMs: t0,
+      }).status,
+      "reserved"
+    );
+    assert.equal(
+      guard.reserveConfidentialPhase({
+        stepKey: prepKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "prep_in_flight",
+        lockTtlMs: 10_000,
+        nowMs: t0 + 1_000,
+      }).status,
+      "in_flight"
+    );
+
+    guard.releaseConfidentialPhase(prepKey, t0 + 2_000);
+    assert.equal(
+      guard.reserveConfidentialPhase({
+        stepKey: prepKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "prep_in_flight",
+        lockTtlMs: 10_000,
+        nowMs: t0 + 2_500,
+      }).status,
+      "reserved"
+    );
+
+    guard.markConfidentialPhaseSettled(prepKey, "prepSig111", t0 + 3_000);
+    assert.deepEqual(
+      guard.reserveConfidentialPhase({
+        stepKey: prepKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "prep_in_flight",
+        lockTtlMs: 10_000,
+        nowMs: t0 + 20_000,
+      }),
+      { status: "already_settled", signature: "prepSig111" }
+    );
+
+    assert.equal(
+      guard.reserveConfidentialPhase({
+        stepKey: cpiKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "cpi_in_flight",
+        lockTtlMs: 60_000,
+        nowMs: t0 + 3_500,
+      }).status,
+      "reserved"
+    );
+    guard.markConfidentialPhaseSettled(cpiKey, "cpiSig222", t0 + 4_000);
+    assert.deepEqual(
+      guard.reserveConfidentialPhase({
+        stepKey: cpiKey,
+        resourceId: "pda-conf-1:claim",
+        phase: "cpi_in_flight",
+        lockTtlMs: 60_000,
+        nowMs: t0 + 5_000,
+      }),
+      { status: "already_settled", signature: "cpiSig222" }
+    );
+  } finally {
+    guard.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

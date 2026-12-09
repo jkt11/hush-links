@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "demo": "tsx src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "cpi-demo": "tsx src/anchor-cpi-demo.ts"
   },
   "dependencies": {
     "@solana-program/system": "^0.14.0",

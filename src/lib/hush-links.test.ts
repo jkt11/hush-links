@@ -7,6 +7,9 @@ import {
   PROGRAM_ID,
   createHushClient,
   deriveHushLinkPda,
+  buildClaimConfidentialLinkIx,
+  buildCancelConfidentialLinkIx,
+  TOKEN_2022_PROGRAM_ID,
 } from "./hush-links";
 
 function makeClaimContext(): {
@@ -379,4 +382,76 @@ test("createBatch packs multi-tx batches, supports idempotent resume, and recall
   });
   assert.equal(repeatRecall.signatures.length, 0);
   assert.equal(repeatRecall.items[0].recalled, false);
+});
+
+test("buildClaimConfidentialLinkIx and buildCancelConfidentialLinkIx encode accounts and Borsh payload", () => {
+  const feePayer = Keypair.generate().publicKey;
+  const caller = Keypair.generate().publicKey;
+  const claimAuthority = Keypair.generate().publicKey;
+  const maker = Keypair.generate().publicKey;
+  const recipient = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const proofCtx: [PublicKey, PublicKey, PublicKey] = [
+    Keypair.generate().publicKey,
+    Keypair.generate().publicKey,
+    Keypair.generate().publicKey,
+  ];
+  const ixPayload = Uint8Array.from([27, 7, 1, 2, 3, 4]);
+
+  assert.throws(
+    () =>
+      buildClaimConfidentialLinkIx({
+        feePayer,
+        claimAuthority,
+        maker,
+        recipient,
+        mint,
+        confidentialTransferIxData: new Uint8Array(0),
+        proofContextAccounts: proofCtx,
+      }),
+    /must not be empty/
+  );
+
+  const claimIx = buildClaimConfidentialLinkIx({
+    feePayer,
+    claimAuthority,
+    maker,
+    recipient,
+    mint,
+    confidentialTransferIxData: ixPayload,
+    proofContextAccounts: proofCtx,
+  });
+
+  assert.equal(claimIx.keys.length, 12);
+  assert.equal(claimIx.keys[0].pubkey.toBase58(), feePayer.toBase58());
+  assert.equal(claimIx.keys[0].isSigner, true);
+  assert.equal(claimIx.keys[1].pubkey.toBase58(), claimAuthority.toBase58());
+  assert.equal(claimIx.keys[1].isSigner, true);
+  assert.equal(claimIx.keys[8].pubkey.toBase58(), TOKEN_2022_PROGRAM_ID.toBase58());
+  assert.deepEqual(
+    claimIx.keys.slice(9).map((k) => k.pubkey.toBase58()),
+    proofCtx.map((p) => p.toBase58())
+  );
+  assert.equal(claimIx.data.length, 18);
+  assert.equal(claimIx.data.readUInt32LE(8), ixPayload.length);
+  assert.deepEqual(Array.from(claimIx.data.subarray(12)), Array.from(ixPayload));
+
+  const cancelIx = buildCancelConfidentialLinkIx({
+    caller,
+    maker,
+    mint,
+    claimPubkey: claimAuthority,
+    confidentialRecallIxData: ixPayload,
+    proofContextAccounts: proofCtx,
+  });
+
+  assert.equal(cancelIx.keys.length, 10);
+  assert.equal(cancelIx.keys[0].pubkey.toBase58(), caller.toBase58());
+  assert.equal(cancelIx.keys[0].isSigner, true);
+  assert.equal(cancelIx.keys[6].pubkey.toBase58(), TOKEN_2022_PROGRAM_ID.toBase58());
+  assert.deepEqual(
+    cancelIx.keys.slice(7).map((k) => k.pubkey.toBase58()),
+    proofCtx.map((p) => p.toBase58())
+  );
+  assert.equal(cancelIx.data.readUInt32LE(8), ixPayload.length);
 });

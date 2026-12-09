@@ -9,6 +9,9 @@ import {
   DecodedHushLink, buildCancelSolLinkIx, buildCancelSplLinkIx,
   fetchHushLink, formatAssetAmount,
 } from "@/lib/hush-links";
+import {
+  PreparedConfidentialPayload, runConfidentialRecallFlow,
+} from "@/lib/confidential-client";
 
 export default function RecallPage() {
   const { connection } = useConnection();
@@ -18,6 +21,8 @@ export default function RecallPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confPayloadRaw, setConfPayloadRaw] = useState("");
+  const [proofContextRaw, setProofContextRaw] = useState("");
 
   async function handleLookup(e: React.FormEvent) {
     e.preventDefault();
@@ -36,11 +41,55 @@ export default function RecallPage() {
     }
   }
 
+  function parseConfidentialInputs(): PreparedConfidentialPayload {
+    const cleanHex = confPayloadRaw.trim().replace(/^0x/i, "");
+    if (!cleanHex || cleanHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleanHex)) {
+      throw new Error("Provide a valid hex-encoded confidential recall instruction payload.");
+    }
+    const instructionData = new Uint8Array(
+      cleanHex.match(/.{1,2}/g)!.map((byte) => parseInt(byte, 16))
+    );
+    const addrs = proofContextRaw
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (addrs.length !== 3) {
+      throw new Error("Provide exactly 3 proof context public keys separated by commas or whitespace.");
+    }
+    const proofContextAccounts: [PublicKey, PublicKey, PublicKey] = [
+      new PublicKey(addrs[0]),
+      new PublicKey(addrs[1]),
+      new PublicKey(addrs[2]),
+    ];
+    return { instructionData, proofContextAccounts };
+  }
+
   async function handleCancel() {
     if (!linkData || !connected || !publicKey) return;
     setBusy(true);
     setError(null);
     try {
+      if (linkData.isConfidential) {
+        if (!linkData.mint) {
+          throw new Error("Confidential link is missing mint address.");
+        }
+        const prepared = parseConfidentialInputs();
+        const res = await runConfidentialRecallFlow({
+          connection,
+          caller: publicKey,
+          maker: linkData.maker,
+          mint: linkData.mint,
+          claimPubkey: linkData.claimPubkey,
+          prepared,
+          signAndSendRecallTx: async (tx) => sendTransaction(tx, connection),
+        });
+        setStatus(
+          `Confidential link recalled. Tx: ${res.recallSignature}. Apply pending balance in your Token-2022 account to move funds from pending to available.`
+        );
+        setLinkData(null);
+        return;
+      }
+
       const ix = linkData.asset === "SOL"
         ? buildCancelSolLinkIx({ caller: publicKey, maker: linkData.maker, claimPubkey: linkData.claimPubkey })
         : buildCancelSplLinkIx({ caller: publicKey, maker: linkData.maker, claimPubkey: linkData.claimPubkey, mint: linkData.mint! });
@@ -97,6 +146,25 @@ export default function RecallPage() {
               <span className="text-[#5C6661]">Auto-Expiry</span>
               <span className="font-mono-tabular text-[#17231C]">{new Date(linkData.expiresAt * 1000).toLocaleDateString()}</span>
             </div>
+            {linkData.isConfidential && (
+              <div className="space-y-2.5 pt-2 border-t border-[#E2EBE6]">
+                <div className="text-[12px] font-semibold text-[#17231C]">Confidential Recall Payload &amp; 3 Proof Context Accounts</div>
+                <input
+                  type="text"
+                  value={confPayloadRaw}
+                  onChange={(e) => setConfPayloadRaw(e.target.value)}
+                  placeholder="Hex confidential recall instruction bytes (0x...)"
+                  className="w-full bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3 py-2 font-mono-tabular text-[12px] text-[#17231C] outline-none"
+                />
+                <input
+                  type="text"
+                  value={proofContextRaw}
+                  onChange={(e) => setProofContextRaw(e.target.value)}
+                  placeholder="3 proof context pubkeys (comma or space separated)"
+                  className="w-full bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3 py-2 font-mono-tabular text-[12px] text-[#17231C] outline-none"
+                />
+              </div>
+            )}
             <button type="button" onClick={handleCancel} disabled={!connected || busy}
               className="w-full py-3 rounded-full bg-[#17231C] hover:bg-[#00C076] text-[#FFFFFF] font-bold text-[14px] flex items-center justify-center gap-2 disabled:opacity-45 transition-colors cursor-pointer">
               <RotateCcw className="w-4 h-4" /> {busy ? "Refunding..." : connected ? "Recall & Refund Full Amount" : "Connect Sender Wallet to Recall"}

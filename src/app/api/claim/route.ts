@@ -49,6 +49,8 @@ const CONFIRM_TIMEOUT_MS = Number(
 
 const ESTIMATED_SOL_CLAIM_LAMPORTS = BigInt(20_000);
 const ESTIMATED_SPL_CLAIM_LAMPORTS = BigInt(2_100_000);
+const ZK_ELGAMA_PROOF_PROGRAM_ID = new PublicKey("ZkE1Gama1Proof11111111111111111111111111111");
+
 
 const ALLOWED_SPL_MINTS = new Set([
   DEVNET_USDC_MINT.toBase58(),
@@ -123,7 +125,7 @@ function errorResponse(
 }
 
 function getAllowedClaimDiscriminators(): Map<string, Buffer> {
-  const allowed = ["claim_sol_link", "claim_spl_link"];
+  const allowed = ["claim_sol_link", "claim_spl_link", "claim_confidential_link"];
   const map = new Map<string, Buffer>();
   for (const ix of (
     idl as { instructions: Array<{ name: string; discriminator: number[] }> }
@@ -263,11 +265,16 @@ export async function POST(req: NextRequest) {
     const discMap = getAllowedClaimDiscriminators();
     const solDisc = discMap.get("claim_sol_link");
     const splDisc = discMap.get("claim_spl_link");
+    const confDisc = discMap.get("claim_confidential_link");
     let claimInstructionCount = 0;
     let linkPda: PublicKey | null = null;
     let isSplClaimTx = false;
+    let isConfidentialClaimTx = false;
 
     for (const ix of tx.instructions) {
+      if (ix.programId.equals(ZK_ELGAMA_PROOF_PROGRAM_ID)) {
+        continue;
+      }
       if (ix.programId.equals(ComputeBudgetProgram.programId)) {
         const cbType = ComputeBudgetInstruction.decodeInstructionType(ix);
         if (cbType === "SetComputeUnitLimit") {
@@ -310,8 +317,9 @@ export async function POST(req: NextRequest) {
       const disc = ix.data.subarray(0, 8);
       const isSolClaim = solDisc ? solDisc.equals(disc) : false;
       const isSplClaim = splDisc ? splDisc.equals(disc) : false;
+      const isConfClaim = confDisc ? confDisc.equals(disc) : false;
 
-      if (!isSolClaim && !isSplClaim) {
+      if (!isSolClaim && !isSplClaim && !isConfClaim) {
         return errorResponse(
           "UNSUPPORTED_INSTRUCTION",
           "Only claim instructions may be sponsored by relayer",
@@ -331,6 +339,37 @@ export async function POST(req: NextRequest) {
       const [derivedPda] = deriveHushLinkPda(claimAuthority);
       linkPda = derivedPda;
       isSplClaimTx = isSplClaim;
+      isConfidentialClaimTx = isConfClaim;
+
+      if (isConfClaim) {
+        const mintKey = ix.keys[4]?.pubkey;
+        const linkMetaKey = ix.keys[5]?.pubkey;
+        const proofAccounts = ix.keys.slice(9);
+
+        if (!mintKey || !ALLOWED_SPL_MINTS.has(mintKey.toBase58())) {
+          return errorResponse(
+            "UNSUPPORTED_MINT",
+            "Unsupported token mint for gasless confidential sponsorship",
+            400
+          );
+        }
+
+        if (!linkMetaKey || !linkMetaKey.equals(derivedPda)) {
+          return errorResponse(
+            "MALFORMED_ACCOUNTS",
+            "Hush Link PDA does not match claim authority",
+            400
+          );
+        }
+
+        if (proofAccounts.length !== 3) {
+          return errorResponse(
+            "MALFORMED_ACCOUNTS",
+            "Confidential claim requires exactly 3 proof context accounts",
+            400
+          );
+        }
+      }
 
       if (isSplClaim) {
         const mintKey = ix.keys[5]?.pubkey;
@@ -562,6 +601,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       signature,
       explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterQuery}`,
+      ...(isConfidentialClaimTx ? { pendingBalanceApplied: false } : {}),
     });
   } catch (err: unknown) {
     if (broadcastAttempted) {

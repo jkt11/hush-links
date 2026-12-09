@@ -62,7 +62,16 @@ export class SolanaRelayerGuard {
         hit_count INTEGER NOT NULL
       ) STRICT;
 
-      CREATE TABLE IF NOT EXISTS claim_reservations (
+      CREATE TABLE IF NOT EXISTS confidential_steps (
+          step_key TEXT PRIMARY KEY,
+          resource_id TEXT NOT NULL,
+          phase TEXT NOT NULL CHECK (phase IN ('prep_in_flight', 'cpi_in_flight', 'settled', 'released')),
+          signature TEXT,
+          expires_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_conf_steps_resource ON confidential_steps(resource_id, phase);
+        CREATE TABLE IF NOT EXISTS claim_reservations (
         resource_id TEXT PRIMARY KEY,
         state TEXT NOT NULL, -- 'in_flight' | 'reconciling' | 'settled'
         expires_at_ms INTEGER NOT NULL,
@@ -422,6 +431,93 @@ export class SolanaRelayerGuard {
       currentBalanceLamports - activeReservedLamports >= this.minFloatLamports &&
       dailyUsedLamports < this.dailySpendCapLamports
     );
+  }
+
+  reserveConfidentialPhase(params: {
+    stepKey: string;
+    resourceId: string;
+    phase: "prep_in_flight" | "cpi_in_flight";
+    lockTtlMs?: number;
+    nowMs?: number;
+  }):
+    | { status: "reserved" }
+    | { status: "in_flight"; expiresAtMs: number }
+    | { status: "already_settled"; signature: string | null } {
+    const nowMs = params.nowMs ?? Date.now();
+    const lockTtlMs = params.lockTtlMs ?? 120_000;
+
+    return this.withImmediateTx(() => {
+      const row = this.db
+        .prepare(
+          `SELECT phase, expires_at_ms, signature
+           FROM confidential_steps
+           WHERE step_key = ?`
+        )
+        .get(params.stepKey) as
+        | {
+            phase: "prep_in_flight" | "cpi_in_flight" | "settled" | "released";
+            expires_at_ms: number;
+            signature: string | null;
+          }
+        | undefined;
+
+      if (row?.phase === "settled") {
+        return { status: "already_settled", signature: row.signature };
+      }
+
+      if (
+        row &&
+        (row.phase === "prep_in_flight" || row.phase === "cpi_in_flight") &&
+        row.expires_at_ms > nowMs
+      ) {
+        return { status: "in_flight", expiresAtMs: row.expires_at_ms };
+      }
+
+      const expiresAtMs = nowMs + lockTtlMs;
+      this.db
+        .prepare(
+          `INSERT INTO confidential_steps (
+             step_key, resource_id, phase, signature, expires_at_ms, updated_at_ms
+           ) VALUES (?, ?, ?, NULL, ?, ?)
+           ON CONFLICT(step_key) DO UPDATE SET
+             resource_id = excluded.resource_id,
+             phase = excluded.phase,
+             signature = NULL,
+             expires_at_ms = excluded.expires_at_ms,
+             updated_at_ms = excluded.updated_at_ms`
+        )
+        .run(params.stepKey, params.resourceId, params.phase, expiresAtMs, nowMs);
+
+      return { status: "reserved" };
+    });
+  }
+
+  markConfidentialPhaseSettled(
+    stepKey: string,
+    signature: string,
+    nowMs = Date.now()
+  ): void {
+    this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE confidential_steps
+           SET phase = 'settled', signature = ?, expires_at_ms = 0, updated_at_ms = ?
+           WHERE step_key = ?`
+        )
+        .run(signature, nowMs, stepKey);
+    });
+  }
+
+  releaseConfidentialPhase(stepKey: string, nowMs = Date.now()): void {
+    this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE confidential_steps
+           SET phase = 'released', expires_at_ms = 0, updated_at_ms = ?
+           WHERE step_key = ? AND phase IN ('prep_in_flight', 'cpi_in_flight')`
+        )
+        .run(nowMs, stepKey);
+    });
   }
 
   close(): void {
