@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RPC="${SOLANA_RPC_URL:-https://devnet.helius-rpc.com/?api-key=74ebb17b-c9c7-41d0-9ca4-d128541ef148}"
+RPC="${SOLANA_RPC_URL:-https://api.devnet.solana.com}"
 TOOLCHAIN_BIN="/home/jkt/.local/share/solana/install/releases/stable-1def29ed73e3b6ab84dae0a0df02658b412ae67a/solana-release/bin"
 ROOT_DIR="/home/jkt/apps/veil/contracts"
 MANIFEST="$ROOT_DIR/programs/hush_links/Cargo.toml"
