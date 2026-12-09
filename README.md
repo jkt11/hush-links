@@ -177,9 +177,19 @@ Run directly via `npx` (requires Node.js `>=22.5.0` for built-in atomic SQLite `
 - **Client-Side Secrets:** URL `#fragment` keys and `Secret B` stay in the client and never hit `/api/claim`.
 - **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators (`claim_link`, `claim_spl_link`, `claim_confidential_link`), `ComputeBudget`, mint allowlist, confidential proof context accounts, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and multi-step spend tracking).
 
-## Implementation Status & Roadmap
+## Open-Core Architecture & Public-Good Boundary
 
-HushSend follows an open-core model: the escrow protocol, TypeScript SDK, relayer guard, MCP server, and client-side settlement adapters are open-source (MIT) public goods, while `hushsend.site` operates optional hosted infrastructure on top.
+HushSend is open-source, non-custodial payout infrastructure for Solana. Every primitive required to build, verify, settle, or self-host non-custodial payouts is published under the MIT license without dependency on hosted services, while `hushsend.site` operates optional managed convenience infrastructure on top:
+
+| Layer | License / Availability | Scope |
+| :--- | :--- | :--- |
+| **Escrow Protocol (`contracts/programs/hush_links`)** | Open Source (MIT) | Anchor PDA escrow, claim authority checks, expiry/recall, and Token-2022 confidential CPI |
+| **Core SDK & MCP Server (`@hushsend/sdk`, `@hushsend/mcp-server`)** | Open Source (MIT) | Link creation, batch payouts, two-channel claim codes, and AI agent payout tooling |
+| **Self-Hosted Relayer & Guard (`src/app/api/claim`, `solana-relayer-guard`)** | Open Source (MIT) | Reference gasless relayer, SQLite WAL spend/rate caps, and simulation verification |
+| **Client Claim & Integration Interfaces** | Open Source (MIT) | Browser fragment/code settlement, open-claim flows, and pluggable social/off-ramp/delivery interfaces |
+| **Hosted Relayer & Managed Services (`hushsend.site`)** | Optional Commercial Service | Hosted fee sponsorship (`0.30%` relay fee), managed notifications, and enterprise payout orchestration |
+
+## Implementation Status & Roadmap
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
