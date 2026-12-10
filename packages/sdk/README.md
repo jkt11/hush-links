@@ -15,8 +15,8 @@ import { PublicKey } from "@solana/web3.js";
 import { createHushClient, parseAssetAmount } from "@hushsend/sdk";
 
 const client = createHushClient({
-  rpcUrl: "[https://api.devnet.solana.com](https://api.devnet.solana.com)",
-  baseUrl: "[https://hushsend.site](https://hushsend.site)",
+  rpcUrl: "https://api.devnet.solana.com",
+  baseUrl: "https://hushsend.site",
   signer: walletAdapterOrKeypairSigner,
 });
 

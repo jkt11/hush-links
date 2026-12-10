@@ -1,0 +1,26 @@
+# HushSend (Hush Links)
+
+> Open-source, non-custodial payout and universal receiving infrastructure for Solana. Senders lock SOL, SPL tokens, or Token-2022 confidential balances into Anchor escrow PDAs without knowing the recipient's wallet address upfront; recipients claim via URL fragment secrets or two-channel Claim Codes.
+
+HushSend separates MIT-licensed public goods (`hush_links` Anchor program on Devnet `TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak`, `@hushsend/sdk`, `@hushsend/mcp-server`, `solana-relayer-guard`, and client settlement helpers) from optional hosted services on `hushsend.site`.
+
+## Core Documentation
+
+- [Capabilities & Limitations](https://github.com/jkt11/hush-links/blob/main/docs/capabilities-and-limitations.md): Factual reference on supported assets, custody model, gasless relayer behavior, expiry/recall, and Devnet vs. Mainnet status.
+- [Repository Overview & Quickstart](https://github.com/jkt11/hush-links/blob/main/README.md): Protocol overview, open-core boundary, Devnet status matrix, and setup instructions.
+- [Devnet Confidential CPI Verification Report](https://github.com/jkt11/hush-links/blob/main/docs/confidential-devnet-verification.md): Devnet verification evidence for confidential CPI link creation, claim, and recall flows.
+
+## SDK & MCP Server
+
+- [`@hushsend/sdk`](https://github.com/jkt11/hush-links/tree/main/packages/sdk): TypeScript SDK (ESM/CJS + `.d.ts`) exposing `createHushClient` (`create`, `createBatch`, `claim`, `recall`, `recallBatch`, `status`), instruction builders, secret helpers, and Solana V1 message serialization.
+- [`@hushsend/mcp-server`](https://github.com/jkt11/hush-links/tree/main/packages/mcp-server): `stdio` MCP server providing `create_usdc_claim_link`, `verify_claim_link`, `recall_claim_link`, and `check_relayer_health` backed by SQLite WAL `SpendGuard` (`reserve` / `commit` / `release`).
+
+## Relayer & Client Settlement
+
+- [Gasless Claim Relayer (`/api/claim`)](https://github.com/jkt11/hush-links/blob/main/src/app/api/claim/route.ts): Next.js endpoint validating program IDs, discriminators, compute budgets, mint allowlists, confidential proof context accounts, and RPC simulation before submission.
+- [`solana-relayer-guard`](https://github.com/jkt11/hush-links/tree/main/src/lib/solana-relayer-guard): SQLite WAL guard protecting relayer spend floors, concurrency, and rate limits.
+- [Confidential Client Helpers](https://github.com/jkt11/hush-links/blob/main/src/lib/confidential-client.ts): Browser helpers for confidential link detection, proof context accounts, and pending balance application.
+
+## Optional
+
+- [Hosted Web App (`hushsend.site`)](https://hushsend.site): Live interface for creating, claiming (`/c/[id]`), and recalling links on Devnet.

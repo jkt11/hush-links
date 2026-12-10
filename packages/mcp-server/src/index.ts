@@ -35,9 +35,21 @@ const verifyLinkSchema = z.object({
   linkOrPda: z.string().min(1),
 });
 
+const recallLinkSchema = z.object({
+  claimUrl: z.string().url("Must be a full HushSend claim URL including the #fragment secret"),
+  secretB: z.string().min(1).optional(),
+});
+
 const relayerHealthSchema = z.object({
   relayerUrl: z.string().url().optional(),
 });
+
+function toolError(message: string) {
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: message }],
+  };
+}
 
 const server = new Server(
   { name: "hushsend-mcp", version: "0.1.0" },
@@ -49,7 +61,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "create_usdc_claim_link",
       description:
-        "Create a non-custodial USDC claim link on Solana. Recipient claims with 0 SOL via the gasless relayer.",
+        "Create a non-custodial USDC claim link on Solana. Recipient claims with 0 SOL via the gasless relayer. Enforces SpendGuard per-link and rolling window caps.",
       inputSchema: {
         type: "object",
         properties: {
@@ -81,6 +93,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
+      name: "recall_claim_link",
+      description:
+        "Recall unclaimed escrow funds back to the configured payer signer from a HushSend claim URL.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          claimUrl: {
+            type: "string",
+            description: "Full HushSend claim URL containing the #fragment secret",
+          },
+          secretB: {
+            type: "string",
+            description: "Optional second-channel Claim Code if the link was created in two_channel mode",
+          },
+        },
+        required: ["claimUrl"],
+      },
+    },
+    {
       name: "check_relayer_health",
       description: "Check HushSend gasless claim relayer availability and fee schedule.",
       inputSchema: {
@@ -99,25 +130,81 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: rawArgs } = request.params;
 
-  if (name === "create_usdc_claim_link") {
-    const { amountUsdc, ttlSeconds } = createLinkSchema.parse(rawArgs);
-    if (!config.signer) {
-      throw new Error(
-        "Payer signer not configured. Set HUSHSEND_PAYER_KEYPAIR_PATH or HUSHSEND_PAYER_SECRET_JSON."
-      );
+  try {
+    if (name === "create_usdc_claim_link") {
+      const parsed = createLinkSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        return toolError(`Invalid arguments: ${parsed.error.message}`);
+      }
+      if (!config.signer) {
+        return toolError(
+          "Payer signer not configured. Set HUSHSEND_PAYER_KEYPAIR_PATH or HUSHSEND_PAYER_SECRET_JSON."
+        );
+      }
+
+      const { amountUsdc, ttlSeconds } = parsed.data;
+      const rawAmount = parseAssetAmount(amountUsdc, "USDC");
+      const reservation = spendGuard.reserve(rawAmount);
+
+      try {
+        const created = await client.create({
+          asset: "USDC",
+          amount: rawAmount,
+          ttlSeconds,
+          mode: "standard",
+        });
+        spendGuard.commit(reservation.id);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  claimUrl: created.claimUrl,
+                  linkPda: created.linkPda,
+                  amountUsdc: formatAssetAmount(rawAmount, "USDC"),
+                  expiresAt: created.expiresAt,
+                  signature: created.signature,
+                  explorerTxUrl: getExplorerTxUrl(created.signature),
+                  cluster: getClusterLabel(),
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        spendGuard.release(reservation.id);
+        throw err;
+      }
     }
 
-    const rawAmount = parseAssetAmount(amountUsdc, "USDC");
-    const reservation = spendGuard.reserve(rawAmount);
+    if (name === "verify_claim_link") {
+      const parsed = verifyLinkSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        return toolError(`Invalid arguments: ${parsed.error.message}`);
+      }
+      const decoded = await client.status(parsed.data.linkOrPda.trim());
+      if (!decoded) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { status: "settled_or_not_found", cluster: getClusterLabel() },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
 
-    try {
-      const created = await client.create({
-        asset: "USDC",
-        amount: rawAmount,
-        ttlSeconds,
-        mode: "standard",
-      });
-      spendGuard.commit(reservation.id);
+      const pdaBase58 = decoded.pda.toBase58();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const isExpired = decoded.expiresAt > 0 && nowSec >= decoded.expiresAt;
 
       return {
         content: [
@@ -125,12 +212,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             type: "text",
             text: JSON.stringify(
               {
-                claimUrl: created.claimUrl,
-                linkPda: created.linkPda,
-                amountUsdc: formatAssetAmount(rawAmount, "USDC"),
-                expiresAt: created.expiresAt,
-                signature: created.signature,
-                explorerTxUrl: getExplorerTxUrl(created.signature),
+                status: isExpired ? "expired_recallable" : "active_unclaimed",
+                linkPda: pdaBase58,
+                asset: decoded.asset,
+                amount: formatAssetAmount(decoded.amount, decoded.asset),
+                maker: decoded.maker.toBase58(),
+                expiresAt: decoded.expiresAt,
+                explorerAddressUrl: getExplorerAddressUrl(pdaBase58),
                 cluster: getClusterLabel(),
               },
               null,
@@ -139,22 +227,38 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           },
         ],
       };
-    } catch (err) {
-      spendGuard.release(reservation.id);
-      throw err;
     }
-  }
 
-  if (name === "verify_claim_link") {
-    const { linkOrPda } = verifyLinkSchema.parse(rawArgs);
-    const decoded = await client.status(linkOrPda.trim());
-    if (!decoded) {
+    if (name === "recall_claim_link") {
+      const parsed = recallLinkSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        return toolError(`Invalid arguments: ${parsed.error.message}`);
+      }
+      if (!config.signer) {
+        return toolError(
+          "Payer signer not configured. Set HUSHSEND_PAYER_KEYPAIR_PATH or HUSHSEND_PAYER_SECRET_JSON."
+        );
+      }
+
+      const recalled = await client.recall({
+        claimUrl: parsed.data.claimUrl.trim(),
+        secretB: parsed.data.secretB?.trim(),
+      });
+
       return {
         content: [
           {
             type: "text",
             text: JSON.stringify(
-              { status: "settled_or_not_found", cluster: getClusterLabel() },
+              {
+                recalled: true,
+                linkPda: recalled.linkPda,
+                asset: recalled.asset,
+                amount: formatAssetAmount(recalled.amount, recalled.asset),
+                signature: recalled.signature,
+                explorerTxUrl: recalled.explorerUrl,
+                cluster: getClusterLabel(),
+              },
               null,
               2
             ),
@@ -163,62 +267,41 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       };
     }
 
-    const pdaBase58 = decoded.pda.toBase58();
-    const nowSec = Math.floor(Date.now() / 1000);
-    const isExpired = decoded.expiresAt > 0 && nowSec >= decoded.expiresAt;
+    if (name === "check_relayer_health") {
+      const parsed = relayerHealthSchema.safeParse(rawArgs ?? {});
+      if (!parsed.success) {
+        return toolError(`Invalid arguments: ${parsed.error.message}`);
+      }
+      const target = parsed.data.relayerUrl || config.relayerUrl;
+      const res = await fetch(target, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      const body = await res.json().catch(() => ({}));
 
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              status: isExpired ? "expired_recallable" : "active_unclaimed",
-              linkPda: pdaBase58,
-              asset: decoded.asset,
-              amount: formatAssetAmount(decoded.amount, decoded.asset),
-              maker: decoded.maker.toBase58(),
-              expiresAt: decoded.expiresAt,
-              explorerAddressUrl: getExplorerAddressUrl(pdaBase58),
-              cluster: getClusterLabel(),
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    };
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                relayerUrl: target,
+                httpStatus: res.status,
+                healthy: res.ok,
+                details: body,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    return toolError(`Unknown tool: ${name}`);
+  } catch (err: unknown) {
+    return toolError(err instanceof Error ? err.message : String(err));
   }
-
-  if (name === "check_relayer_health") {
-    const { relayerUrl } = relayerHealthSchema.parse(rawArgs ?? {});
-    const target = relayerUrl || config.relayerUrl;
-    const res = await fetch(target, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
-    const body = await res.json().catch(() => ({}));
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              relayerUrl: target,
-              httpStatus: res.status,
-              healthy: res.ok,
-              details: body,
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    };
-  }
-
-  throw new Error(`Unknown tool: ${name}`);
 });
 
 async function main() {
