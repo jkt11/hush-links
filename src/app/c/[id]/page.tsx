@@ -14,7 +14,7 @@ import {
   KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, Wallet,
 } from "lucide-react";
 import {
-  DEVNET_USDC_MINT, DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx,
+  USDC_MINT, DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx,
   calculateProtocolFee, deriveTwoChannelKeypair, fetchHushLink, formatAssetAmount,
   getOrCreateInstantWallet, keypairFromFragmentSecret, parseAssetAmount,
   parseTwoChannelFragment,
@@ -69,7 +69,7 @@ export default function ClaimPage() {
       const lamports = await connection.getBalance(owner, "confirmed");
       setSolLamports(BigInt(lamports));
 
-      const ata = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, owner);
+      const ata = getAssociatedTokenAddressSync(USDC_MINT, owner);
       const ataInfo = await connection.getAccountInfo(ata, "confirmed");
       if (ataInfo && ataInfo.data.length >= 72) {
         const view = new DataView(ataInfo.data.buffer, ataInfo.data.byteOffset, ataInfo.data.byteLength);
@@ -307,8 +307,8 @@ export default function ClaimPage() {
           })
         );
       } else {
-        const sourceAta = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, senderKp.publicKey);
-        const destAta = getAssociatedTokenAddressSync(DEVNET_USDC_MINT, destPubkey, true);
+        const sourceAta = getAssociatedTokenAddressSync(USDC_MINT, senderKp.publicKey);
+        const destAta = getAssociatedTokenAddressSync(USDC_MINT, destPubkey, true);
         const destAtaInfo = await connection.getAccountInfo(destAta, "confirmed");
         if (!destAtaInfo) {
           if (solLamports < BigInt(2_100_000)) {
@@ -320,14 +320,14 @@ export default function ClaimPage() {
               senderKp.publicKey,
               destAta,
               destPubkey,
-              DEVNET_USDC_MINT
+              USDC_MINT
             )
           );
         }
         tx.add(
           createTransferCheckedInstruction(
             sourceAta,
-            DEVNET_USDC_MINT,
+            USDC_MINT,
             destAta,
             senderKp.publicKey,
             rawAmt,
