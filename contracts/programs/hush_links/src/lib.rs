@@ -9,11 +9,11 @@ use anchor_spl::token_interface::{
 declare_id!("TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak");
 
 pub const TREASURY_PUBKEY: Pubkey = pubkey!("7h5NXsyuvGGYA43X64hddfAxhBFCrxmEgjxHGBpDE7hP");
-pub const FEE_BPS: u64 = 30; // 0.30%
+pub const FEE_BPS: u64 = 0; // 0%
 pub const MIN_SOL_AMOUNT: u64 = 10_000_000; // 0.01 SOL
-pub const MIN_SOL_FEE: u64 = 50_000; // 0.00005 SOL
+pub const MIN_SOL_FEE: u64 = 0; // 0%
 pub const MIN_SPL_AMOUNT: u64 = 1_000_000; // 1.00 USDC (6 decimals)
-pub const MIN_SPL_FEE: u64 = 50_000; // 0.05 USDC (6 decimals)
+pub const MIN_SPL_FEE: u64 = 0; // 0%
 
 #[program]
 pub mod hush_links {
@@ -126,6 +126,20 @@ pub mod hush_links {
             ctx.accounts.mint.decimals,
         )?;
 
+        let ata_rent = Rent::get()?.minimum_balance(<anchor_spl::token_2022::spl_token_2022::state::Account as anchor_spl::token_2022::spl_token_2022::solana_program::program_pack::Pack>::LEN);
+        if ata_rent > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    Transfer {
+                        from: ctx.accounts.maker.to_account_info(),
+                        to: ctx.accounts.hush_link.to_account_info(),
+                    },
+                ),
+                ata_rent,
+            )?;
+        }
+
         Ok(())
     }
 
@@ -167,20 +181,22 @@ pub mod hush_links {
         let bump_seed = [link.bump];
         let signer_seeds: &[&[&[u8]]] = &[&[b"hush_link", claim_key.as_ref(), &bump_seed]];
 
-        transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.vault_ata.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.treasury_ata.to_account_info(),
-                    authority: ctx.accounts.hush_link.to_account_info(),
-                },
-                signer_seeds,
-            ),
-            protocol_fee,
-            ctx.accounts.mint.decimals,
-        )?;
+        if protocol_fee > 0 {
+            transfer_checked(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    TransferChecked {
+                        from: ctx.accounts.vault_ata.to_account_info(),
+                        mint: ctx.accounts.mint.to_account_info(),
+                        to: ctx.accounts.treasury_ata.to_account_info(),
+                        authority: ctx.accounts.hush_link.to_account_info(),
+                    },
+                    signer_seeds,
+                ),
+                protocol_fee,
+                ctx.accounts.mint.decimals,
+            )?;
+        }
 
         if requested_relayer_fee > 0 {
             let relayer_ata_info = ctx
@@ -243,6 +259,26 @@ pub mod hush_links {
             },
             signer_seeds,
         ))?;
+
+        let recipient_ata_rent = ctx.accounts.recipient_ata.to_account_info().lamports();
+        if recipient_ata_rent > 0 {
+            let rent = Rent::get()?;
+            let min_link_rent = rent.minimum_balance(8 + HushLink::INIT_SPACE);
+            let link_info = ctx.accounts.hush_link.to_account_info();
+            let fee_payer_info = ctx.accounts.fee_payer.to_account_info();
+            let available = link_info.lamports().saturating_sub(min_link_rent);
+            let reimbursement = available.min(recipient_ata_rent);
+            if reimbursement > 0 {
+                **link_info.try_borrow_mut_lamports()? = link_info
+                    .lamports()
+                    .checked_sub(reimbursement)
+                    .ok_or(HushError::MathOverflow)?;
+                **fee_payer_info.try_borrow_mut_lamports()? = fee_payer_info
+                    .lamports()
+                    .checked_add(reimbursement)
+                    .ok_or(HushError::MathOverflow)?;
+            }
+        }
 
         Ok(())
     }
@@ -584,13 +620,8 @@ pub mod hush_links {
     }
 }
 
-fn calculate_fee(amount: u64, min_fee: u64) -> Result<u64> {
-    let bps_fee = amount
-        .checked_mul(FEE_BPS)
-        .ok_or(HushError::MathOverflow)?
-        .checked_div(10_000)
-        .ok_or(HushError::MathOverflow)?;
-    Ok(bps_fee.max(min_fee))
+fn calculate_fee(_amount: u64, _min_fee: u64) -> Result<u64> {
+    Ok(0)
 }
 
 #[account]
@@ -732,14 +763,10 @@ pub struct ClaimSplLink<'info> {
         associated_token::token_program = token_program
     )]
     pub recipient_ata: InterfaceAccount<'info, TokenAccount>,
-    #[account(
-        init_if_needed,
-        payer = fee_payer,
-        associated_token::mint = mint,
-        associated_token::authority = treasury,
-        associated_token::token_program = token_program
-    )]
-    pub treasury_ata: InterfaceAccount<'info, TokenAccount>,
+    /// Checked when `protocol_fee > 0`
+    #[account(mut)]
+    /// CHECK: Validated in handler when non-zero protocol fee is transferred
+    pub treasury_ata: UncheckedAccount<'info>,
     /// Optional relayer token account when `relayer_fee` is non-zero
     #[account(mut)]
     /// CHECK: Validated in handler when `relayer_fee > 0`
