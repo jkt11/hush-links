@@ -15,7 +15,7 @@ import {
 
 export default function RecallPage() {
   const { connection } = useConnection();
-  const { publicKey, sendTransaction, connected } = useWallet();
+  const { publicKey, sendTransaction, signTransaction, connected } = useWallet();
   const [input, setInput] = useState("");
   const [linkData, setLinkData] = useState<DecodedHushLink | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -112,7 +112,24 @@ export default function RecallPage() {
 
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({ feePayer: publicKey, blockhash, lastValidBlockHeight }).add(ix);
-      const sig = await sendTransaction(tx, connection);
+      const expectedMsgBytes = tx.compileMessage().serialize();
+      let sig: string;
+      if (signTransaction) {
+        const signed = await signTransaction(tx);
+        const signedMsgBytes = signed.compileMessage().serialize();
+        if (
+          signedMsgBytes.length !== expectedMsgBytes.length ||
+          signedMsgBytes.some((byte, idx) => byte !== expectedMsgBytes[idx])
+        ) {
+          throw new Error("Wallet modified recall transaction instructions before signing. Broadcast aborted.");
+        }
+        sig = await connection.sendRawTransaction(signed.serialize(), {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+        });
+      } else {
+        sig = await sendTransaction(tx, connection);
+      }
       await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
       setStatus(`Link cancelled and 100% of funds returned to your wallet. Tx: ${sig}`);
       setLinkData(null);
