@@ -1,5 +1,5 @@
 import React from "react";
-import { KeyRound, Lock, RotateCcw, ShieldCheck } from "lucide-react";
+import { Fingerprint, KeyRound, Lock, RotateCcw, ShieldCheck } from "lucide-react";
 import { PROGRAM_ID } from "@/lib/hush-links";
 
 export default function InfoPage() {
@@ -24,6 +24,11 @@ export default function InfoPage() {
       icon: RotateCcw,
       title: "4. Maker Recall, Expiry & Transparent Fees",
       body: "Creation and recall carry a 0% protocol fee: makers can close unclaimed links anytime at /recall (or anyone after expires_at) to recover 100% of funds and account rent. Claims carry a 0% protocol fee for now.",
+    },
+    {
+      icon: Fingerprint,
+      title: "5. Passkey Smart-Wallet Vaults (LazorKit V2)",
+      body: "Recipients without an external wallet can receive into a deterministic passkey vault PDA, initialize the smart wallet lazily, send SOL or USDC via bounded session keys sponsored by /api/wallet/sponsor, and register a backup passkey authority—without storing raw private keys.",
     },
   ];
   const repoUrl = "https" + "://github.com/jkt11/hush-links";

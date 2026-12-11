@@ -176,6 +176,7 @@ Run directly via `npx` (requires Node.js `>=22.5.0` for built-in atomic SQLite `
 - **Non-Custodial Escrow:** Funds sit in `hush_links` PDAs verified on-chain against `claim_authority` (claims) or `maker` (recalls). Operators cannot freeze or redirect funds.
 - **Client-Side Secrets:** URL `#fragment` keys and `Secret B` stay in the client and never hit `/api/claim`.
 - **Relayer Guard:** `/api/claim/route.ts` checks program ID, discriminators (`claim_link`, `claim_spl_link`, `claim_confidential_link`), `ComputeBudget`, mint allowlist, confidential proof context accounts, and simulation, backed by `solana-relayer-guard` (SQLite WAL rate limits, float floor, and multi-step spend tracking).
+- **Passkey Smart-Wallet Sponsorship (`/api/wallet/sponsor`):** Sponsors LazorKit V2 WebAuthn (`secp256r1`) smart-wallet initialization, bounded session-key transfers, and backup passkey authority enrollment after verifying program ID and instruction allowlists.
 
 ## Open-Core Architecture & Public-Good Boundary
 
@@ -197,6 +198,7 @@ HushSend is open-source, non-custodial payout infrastructure for Solana. Every p
 | **TypeScript SDK (`@hushsend/sdk`)** | Implemented | Single links, batch payouts, two-channel claim codes, and confidential CPI helpers |
 | **Guarded Gasless Relayer (`/api/claim` + `solana-relayer-guard`)** | Implemented | SQLite WAL spending caps, allowlists, compute-budget validation, and simulation |
 | **MCP Server (`@hushsend/mcp-server`)** | Implemented | AI agent payout tooling with local spend-guard reservations |
+| **Passkey Smart-Wallet Vaults (LazorKit V2)** | Implemented on Devnet | Non-custodial `secp256r1` passkey vaults, `/api/wallet/sponsor` gas sponsorship, session-scoped transfers, and backup passkey recovery |
 | **Token-2022 Confidential Transfer CPI** | Devnet-Validated (Experimental) | End-to-end Anchor CPI verified on Devnet ([Verification Report](docs/confidential-devnet-verification.md)); pending external audit before Mainnet |
 | **Mainnet Deployment, Off-Ramps & Social Claims** | Planned | Scheduled following independent security review |
 
