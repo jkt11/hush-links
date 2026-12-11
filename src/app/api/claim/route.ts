@@ -499,9 +499,10 @@ export async function POST(req: NextRequest) {
         "getBalance"
       )
     );
-    const estimatedLamports = isSplClaimTx
-      ? ESTIMATED_SPL_CLAIM_LAMPORTS
-      : ESTIMATED_SOL_CLAIM_LAMPORTS;
+    const estimatedLamports =
+      isSplClaimTx || isConfidentialClaimTx
+        ? ESTIMATED_SPL_CLAIM_LAMPORTS
+        : ESTIMATED_SOL_CLAIM_LAMPORTS;
     const candidateSpendId = crypto.randomUUID();
 
     const spendCheck = guard.reserveSpendBudget({
