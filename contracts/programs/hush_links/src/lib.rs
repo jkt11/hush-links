@@ -432,17 +432,13 @@ pub mod hush_links {
             ctx.accounts.token_program.to_account_info(),
         ];
 
-        for acc in ctx.remaining_accounts.iter() {
-            if *acc.key == ix_sysvar_id || *acc.key == ctx.accounts.hush_link.key() {
-                continue;
-            }
-            metas.push(if acc.is_writable {
-                AccountMeta::new(*acc.key, acc.is_signer)
-            } else {
-                AccountMeta::new_readonly(*acc.key, acc.is_signer)
-            });
-            infos.push(acc.clone());
-        }
+        let excluded = [
+            ix_sysvar_id,
+            ctx.accounts.hush_link.key(),
+            ctx.accounts.vault_ata.key(),
+            ctx.accounts.mint.key(),
+        ];
+        append_validated_remaining_accounts(ctx.remaining_accounts, &excluded, &mut metas, &mut infos)?;
 
         anchor_lang::solana_program::program::invoke_signed(
             &anchor_lang::solana_program::instruction::Instruction {
@@ -486,14 +482,12 @@ pub mod hush_links {
             ctx.accounts.token_program.to_account_info(),
         ];
 
-        for acc in ctx.remaining_accounts.iter() {
-            metas.push(if acc.is_writable {
-                AccountMeta::new(*acc.key, acc.is_signer)
-            } else {
-                AccountMeta::new_readonly(*acc.key, acc.is_signer)
-            });
-            infos.push(acc.clone());
-        }
+        let excluded = [
+            ctx.accounts.hush_link.key(),
+            ctx.accounts.vault_ata.key(),
+            ctx.accounts.mint.key(),
+        ];
+        append_validated_remaining_accounts(ctx.remaining_accounts, &excluded, &mut metas, &mut infos)?;
 
         anchor_lang::solana_program::program::invoke_signed(
             &anchor_lang::solana_program::instruction::Instruction {
@@ -541,14 +535,12 @@ pub mod hush_links {
             ctx.accounts.hush_link.to_account_info(),
             ctx.accounts.token_program.to_account_info(),
         ];
-        for acc in ctx.remaining_accounts.iter() {
-            metas.push(if acc.is_writable {
-                AccountMeta::new(*acc.key, acc.is_signer)
-            } else {
-                AccountMeta::new_readonly(*acc.key, acc.is_signer)
-            });
-            infos.push(acc.clone());
-        }
+        let excluded = [
+            ctx.accounts.hush_link.key(),
+            ctx.accounts.vault_ata.key(),
+            ctx.accounts.mint.key(),
+        ];
+        append_validated_remaining_accounts(ctx.remaining_accounts, &excluded, &mut metas, &mut infos)?;
         metas.push(AccountMeta::new_readonly(ctx.accounts.hush_link.key(), true));
         anchor_lang::solana_program::program::invoke_signed(
             &anchor_lang::solana_program::instruction::Instruction {
@@ -598,14 +590,12 @@ pub mod hush_links {
             ctx.accounts.hush_link.to_account_info(),
             ctx.accounts.token_program.to_account_info(),
         ];
-        for acc in ctx.remaining_accounts.iter() {
-            metas.push(if acc.is_writable {
-                AccountMeta::new(*acc.key, acc.is_signer)
-            } else {
-                AccountMeta::new_readonly(*acc.key, acc.is_signer)
-            });
-            infos.push(acc.clone());
-        }
+        let excluded = [
+            ctx.accounts.hush_link.key(),
+            ctx.accounts.vault_ata.key(),
+            ctx.accounts.mint.key(),
+        ];
+        append_validated_remaining_accounts(ctx.remaining_accounts, &excluded, &mut metas, &mut infos)?;
         metas.push(AccountMeta::new_readonly(ctx.accounts.hush_link.key(), true));
         anchor_lang::solana_program::program::invoke_signed(
             &anchor_lang::solana_program::instruction::Instruction {
@@ -618,6 +608,32 @@ pub mod hush_links {
         )?;
         Ok(())
     }
+}
+
+const MAX_CONFIDENTIAL_REMAINING_ACCOUNTS: usize = 8;
+
+fn append_validated_remaining_accounts<'info>(
+    remaining_accounts: &[AccountInfo<'info>],
+    excluded_keys: &[Pubkey],
+    metas: &mut Vec<AccountMeta>,
+    infos: &mut Vec<AccountInfo<'info>>,
+) -> Result<()> {
+    require!(
+        remaining_accounts.len() <= MAX_CONFIDENTIAL_REMAINING_ACCOUNTS,
+        HushError::InvalidConfidentialProofAccounts
+    );
+    for acc in remaining_accounts {
+        if excluded_keys.iter().any(|k| k == acc.key) {
+            continue;
+        }
+        metas.push(if acc.is_writable {
+            AccountMeta::new(*acc.key, false)
+        } else {
+            AccountMeta::new_readonly(*acc.key, false)
+        });
+        infos.push(acc.clone());
+    }
+    Ok(())
 }
 
 fn calculate_fee(_amount: u64, _min_fee: u64) -> Result<u64> {
@@ -844,6 +860,7 @@ pub struct ManageConfidentialVault<'info> {
         associated_token::token_program = token_program
     )]
     pub vault_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(address = anchor_spl::token_2022::ID)]
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
@@ -865,6 +882,7 @@ pub struct ClaimConfidentialLink<'info> {
     pub vault_ata: InterfaceAccount<'info, TokenAccount>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = recipient, associated_token::token_program = token_program)]
     pub recipient_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(address = anchor_spl::token_2022::ID)]
     pub token_program: Interface<'info, TokenInterface>,
 }
 
@@ -881,6 +899,7 @@ pub struct CancelConfidentialLink<'info> {
     pub hush_link: Account<'info, HushLink>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = hush_link, associated_token::token_program = token_program)]
     pub vault_ata: InterfaceAccount<'info, TokenAccount>,
+    #[account(address = anchor_spl::token_2022::ID)]
     pub token_program: Interface<'info, TokenInterface>,
 }
 
