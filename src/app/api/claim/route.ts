@@ -93,7 +93,7 @@ async function withTimeout<T>(
 
 function getRelayerKeypair(): Keypair {
   if (cachedRelayer) return cachedRelayer;
-  const raw = JSON.parse(fs.readFileSync(KEYPAIR_PATH, "utf8")) as number[];
+  const raw = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ KEYPAIR_PATH, "utf8")) as number[];
   cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(raw));
   return cachedRelayer;
 }
