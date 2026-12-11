@@ -132,6 +132,7 @@ export default function HomePage() {
       const hostLabel = typeof window !== "undefined" ? window.location.host : "this app";
       let signature: string;
       if (signTransaction) {
+        const expectedMsgBytes = tx.compileMessage().serialize();
         setSubmitStage("Sign in Wallet...");
         const signed = await Promise.race([
           signTransaction(tx),
@@ -147,6 +148,13 @@ export default function HomePage() {
             )
           ),
         ]);
+        const signedMsgBytes = signed.compileMessage().serialize();
+        if (
+          signedMsgBytes.length !== expectedMsgBytes.length ||
+          signedMsgBytes.some((byte, idx) => byte !== expectedMsgBytes[idx])
+        ) {
+          throw new Error("Wallet modified transaction instructions before signing. Broadcast aborted.");
+        }
         setSubmitStage(`Broadcasting to ${getClusterLabel()}...`);
         signature = await connection.sendRawTransaction(signed.serialize(), {
           skipPreflight: false,
