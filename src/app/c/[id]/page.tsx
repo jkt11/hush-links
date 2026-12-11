@@ -2,13 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
-import {
-  createAssociatedTokenAccountInstruction,
-  createTransferCheckedInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
-import bs58 from "bs58";
+import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   ArrowUpRight, Building2, Check, Copy, CreditCard, ExternalLink,
   KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, Wallet,
@@ -16,11 +11,26 @@ import {
 import {
   USDC_MINT, DecodedHushLink, RPC_URL, buildClaimSolLinkIx, buildClaimSplLinkIx,
   calculateProtocolFee, deriveTwoChannelKeypair, fetchHushLink, formatAssetAmount,
-  getOrCreateInstantWallet, keypairFromFragmentSecret, parseAssetAmount,
+  keypairFromFragmentSecret, parseAssetAmount,
   parseTwoChannelFragment,
 } from "@/lib/hush-links";
 import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
 import { isValidSolanaAddress } from "@/lib/solana";
+import {
+  buildAddBackupPasskeyAuthorityTx,
+  createBrowserSecp256r1Signer,
+  createLazorKitV2Client,
+  deriveVaultFromSeed,
+  discoverOwnPasskeyWallet,
+  enrollBrowserPasskey,
+  ensurePasskeyWalletInitialized,
+  executeVaultTransferWithSession,
+  getOrCreateLocalUserSeed,
+  getSponsorRelayerInfo,
+  loadStoredPasskey,
+  saveEnrolledPasskey,
+  sponsorAndSubmitLazorKitTx,
+} from "@/lib/lazorkit-v2";
 import {
   PreparedConfidentialPayload,
   runConfidentialClaimFlow,
@@ -44,9 +54,11 @@ export default function ClaimPage() {
   const [confProofAccountsRaw, setConfProofAccountsRaw] = useState("");
   const [pendingApplied, setPendingApplied] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedVault, setCopiedVault] = useState(false);
+  const [passkeyStatus, setPasskeyStatus] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [claimedResult, setClaimedResult] = useState<{
-    signature: string; recipient: string; instantSecret: string | null; asset: "SOL" | "USDC";
+    signature: string; recipient: string; isVaultWallet: boolean; walletPda: string | null; asset: "SOL" | "USDC";
   } | null>(null);
 
   // Instant Wallet live balances & send-out state
@@ -69,7 +81,7 @@ export default function ClaimPage() {
       const lamports = await connection.getBalance(owner, "confirmed");
       setSolLamports(BigInt(lamports));
 
-      const ata = getAssociatedTokenAddressSync(USDC_MINT, owner);
+      const ata = getAssociatedTokenAddressSync(USDC_MINT, owner, true);
       const ataInfo = await connection.getAccountInfo(ata, "confirmed");
       if (ataInfo && ataInfo.data.length >= 72) {
         const view = new DataView(ataInfo.data.buffer, ataInfo.data.byteOffset, ataInfo.data.byteLength);
@@ -104,7 +116,7 @@ export default function ClaimPage() {
   }, [params?.id, connection]);
 
   useEffect(() => {
-    if (claimedResult?.instantSecret) {
+    if (claimedResult?.isVaultWallet) {
       setSendAsset(claimedResult.asset);
       refreshInstantBalances(claimedResult.recipient);
     }
@@ -133,12 +145,16 @@ export default function ClaimPage() {
     }
 
     let recipientPubkey: PublicKey;
-    let instantSecret: string | null = null;
+    let isVaultWallet = false;
+    let derivedWalletPda: string | null = null;
 
     if (avenue === "instant") {
-      const wallet = getOrCreateInstantWallet();
-      recipientPubkey = wallet.keypair.publicKey;
-      instantSecret = wallet.secretKeyBase58;
+      const lkClient = createLazorKitV2Client(connection);
+      const seed = getOrCreateLocalUserSeed();
+      const { walletPda, vaultPda } = deriveVaultFromSeed(lkClient, seed);
+      recipientPubkey = vaultPda;
+      isVaultWallet = true;
+      derivedWalletPda = walletPda.toBase58();
     } else {
       if (!isValidSolanaAddress(customAddress)) return setError("Paste a valid Solana address.");
       recipientPubkey = new PublicKey(customAddress.trim());
@@ -208,7 +224,8 @@ export default function ClaimPage() {
         setClaimedResult({
           signature: confRes.claimSignature,
           recipient: recipientPubkey.toBase58(),
-          instantSecret,
+          isVaultWallet,
+          walletPda: derivedWalletPda,
           asset: linkData.asset,
         });
         return;
@@ -242,11 +259,12 @@ export default function ClaimPage() {
       setClaimedResult({
         signature: json.signature,
         recipient: recipientPubkey.toBase58(),
-        instantSecret,
+          isVaultWallet,
+          walletPda: derivedWalletPda,
         asset: linkData.asset,
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to claim Hush Link.");
+      setSendError(err instanceof Error ? err.message : "Outgoing transfer failed.");
     } finally {
       setClaiming(false);
     }
@@ -267,7 +285,7 @@ export default function ClaimPage() {
     e.preventDefault();
     setSendError(null);
     setSendTxSig(null);
-    if (!claimedResult?.instantSecret) return;
+    if (!claimedResult?.isVaultWallet) return;
 
     if (!isValidSolanaAddress(sendTo)) {
       return setSendError("Enter a valid destination Solana address.");
@@ -276,77 +294,40 @@ export default function ClaimPage() {
     if (rawAmt <= BigInt(0)) {
       return setSendError("Enter a valid amount greater than 0.");
     }
-
-    const senderKp = Keypair.fromSecretKey(bs58.decode(claimedResult.instantSecret));
-    const destPubkey = new PublicKey(sendTo.trim());
-
-    if (sendAsset === "SOL") {
-      if (solLamports < rawAmt + BigInt(5_000)) {
-        return setSendError("Insufficient SOL balance (keep 0.000005 SOL for network fee).");
-      }
-    } else {
-      if (usdcRaw < rawAmt) {
-        return setSendError("Insufficient Devnet USDC balance.");
-      }
-      if (solLamports < BigInt(5_000)) {
-        return setSendError("0 SOL for network fee. Export your private key below into Phantom/Solflare or fund ~0.003 SOL on Devnet.");
-      }
+    if (sendAsset === "SOL" && rawAmt > solLamports) {
+      return setSendError("Insufficient SOL balance in Vault PDA.");
+    }
+    if (sendAsset === "USDC" && rawAmt > usdcRaw) {
+      return setSendError("Insufficient USDC balance in Vault PDA.");
     }
 
     setSendingOut(true);
     try {
-      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
-      const tx = new Transaction({ feePayer: senderKp.publicKey, blockhash, lastValidBlockHeight });
-
-      if (sendAsset === "SOL") {
-        tx.add(
-          SystemProgram.transfer({
-            fromPubkey: senderKp.publicKey,
-            toPubkey: destPubkey,
-            lamports: Number(rawAmt),
-          })
-        );
-      } else {
-        const sourceAta = getAssociatedTokenAddressSync(USDC_MINT, senderKp.publicKey);
-        const destAta = getAssociatedTokenAddressSync(USDC_MINT, destPubkey, true);
-        const destAtaInfo = await connection.getAccountInfo(destAta, "confirmed");
-        if (!destAtaInfo) {
-          if (solLamports < BigInt(2_100_000)) {
-            setSendingOut(false);
-            return setSendError("Destination needs a USDC token account (~0.0021 SOL rent). Export private key or send to a wallet with USDC initialized.");
-          }
-          tx.add(
-            createAssociatedTokenAccountInstruction(
-              senderKp.publicKey,
-              destAta,
-              destPubkey,
-              USDC_MINT
-            )
-          );
-        }
-        tx.add(
-          createTransferCheckedInstruction(
-            sourceAta,
-            USDC_MINT,
-            destAta,
-            senderKp.publicKey,
-            rawAmt,
-            6
-          )
-        );
+      const lkClient = createLazorKitV2Client(connection);
+      const userSeed = getOrCreateLocalUserSeed();
+      let passkey = loadStoredPasskey();
+      if (!passkey) {
+        const enrolled = await enrollBrowserPasskey();
+        saveEnrolledPasskey(enrolled);
+        passkey = enrolled;
       }
 
-      tx.sign(senderKp);
-      const sig = await connection.sendRawTransaction(tx.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
+      const res = await executeVaultTransferWithSession({
+        client: lkClient,
+        userSeed,
+        passkey,
+        asset: sendAsset,
+        mint: sendAsset === "USDC" ? USDC_MINT : undefined,
+        decimals: sendAsset === "SOL" ? 9 : 6,
+        destination: new PublicKey(sendTo.trim()),
+        amountRaw: rawAmt,
       });
-      await connection.confirmTransaction(sig, "confirmed");
-      setSendTxSig(sig);
+
+      setSendTxSig(res.executeSignature);
       setSendAmount("");
       await refreshInstantBalances(claimedResult.recipient);
     } catch (err: unknown) {
-      setSendError(err instanceof Error ? err.message : "Outgoing transfer failed.");
+      setSendError(err instanceof Error ? err.message : "Outgoing vault transfer failed.");
     } finally {
       setSendingOut(false);
     }
@@ -425,9 +406,9 @@ export default function ClaimPage() {
           {avenue === "instant" && (
             <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[13px] text-[#5C6661] space-y-1">
               <div className="text-[#17231C] font-bold flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#00C076]" /> Self-Custodial Browser Wallet
+                <ShieldCheck className="w-4 h-4 text-[#00C076]" /> LazorKit V2 Vault Wallet (Passkey Ready)
               </div>
-              <p>Generates a local Ed25519 Solana wallet in your browser with 0 SOL needed. Send funds out or export your private key anytime.</p>
+              <p>Claims directly into your deterministic Vault PDA with 0 SOL required upfront. Protect and recover access with a passkey.</p>
             </div>
           )}
 
@@ -515,7 +496,7 @@ export default function ClaimPage() {
             </div>
           )}
 
-          {claimedResult.instantSecret && (
+          {claimedResult.isVaultWallet && (
             <>
               <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] space-y-3">
                 <div className="flex items-center justify-between">
@@ -616,16 +597,104 @@ export default function ClaimPage() {
                 </form>
               </div>
 
-              <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2.5 text-[13px]">
-                <div className="text-[#B45309] font-bold flex items-center gap-1.5">
-                  <KeyRound className="w-4 h-4" /> Back Up Your Instant Wallet Key
+              <div className="p-4 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] space-y-2.5 text-[13px]">
+                <div className="text-[#17231C] font-bold flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-[#00C076]" /> Passkey Protection &amp; Recovery
                 </div>
-                <p className="text-[#5C6661]">This wallet lives in your browser storage. Copy your Base58 secret key to import into Phantom or Solflare anytime.</p>
-                <button type="button" onClick={() => { navigator.clipboard.writeText(claimedResult.instantSecret!); setCopiedKey(true); setTimeout(() => setCopiedKey(false), 2000); }}
-                  className="px-4 py-2 rounded-full bg-[#17231C] text-[#FFFFFF] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer">
-                  {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey ? "Private Key Copied" : "Copy Private Key"}
-                </button>
+                <p className="text-[#5C6661]">No raw private keys are stored or exported. Enroll a device passkey or check existing passkey-linked wallets.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={passkeyBusy} onClick={async () => {
+                    setPasskeyBusy(true); setPasskeyStatus(null); setSendError(null);
+                    try {
+                      const lkClient = createLazorKitV2Client(connection);
+                      const userSeed = getOrCreateLocalUserSeed();
+                      let passkey = loadStoredPasskey();
+                      if (!passkey) {
+                        const enrolled = await enrollBrowserPasskey();
+                        saveEnrolledPasskey(enrolled);
+                        passkey = enrolled;
+                      }
+                      const init = await ensurePasskeyWalletInitialized({
+                        client: lkClient,
+                        userSeed,
+                        passkey,
+                      });
+                      setPasskeyStatus(
+                        init.alreadyInitialized
+                          ? "Passkey wallet already active on-chain (" + init.walletPda.toBase58() + ")."
+                          : "Passkey wallet initialized on-chain! Tx: " + init.signature
+                      );
+                    } catch (err: unknown) {
+                      setSendError(err instanceof Error ? err.message : String(err));
+                    } finally { setPasskeyBusy(false); }
+                  }}
+                    className="px-4 py-2 rounded-full bg-[#17231C] text-[#FFFFFF] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {passkeyBusy ? "Initializing Passkey Wallet..." : "Enroll & Init Passkey Wallet"}
+                  </button>
+                  <button type="button" disabled={passkeyBusy} onClick={async () => {
+                    setPasskeyBusy(true); setPasskeyStatus(null);
+                    try {
+                      const lkClient = createLazorKitV2Client(connection);
+                      const found = await discoverOwnPasskeyWallet({ client: lkClient, watchMints: [USDC_MINT] });
+                      setPasskeyStatus(found.adopted ? "Verified vault: " + found.adopted.vaultPda.toBase58() : "No prior passkey wallet adopted yet.");
+                    } catch (err: unknown) {
+      setSendError(err instanceof Error ? err.message : String(err));
+                    } finally { setPasskeyBusy(false); }
+                  }}
+                    className="px-4 py-2 rounded-full bg-[#FFFFFF] border border-[#E2EBE6] text-[#17231C] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45">
+                    {copiedVault ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    Recover via Passkey
+                  </button>
+                  <button type="button" disabled={passkeyBusy} onClick={async () => {
+                    setPasskeyBusy(true); setPasskeyStatus(null); setSendError(null);
+                    try {
+                      const lkClient = createLazorKitV2Client(connection);
+                      const userSeed = getOrCreateLocalUserSeed();
+                      let primaryPasskey = loadStoredPasskey();
+                      if (!primaryPasskey) {
+                        const enrolledPrimary = await enrollBrowserPasskey(undefined, "HushSend Primary Passkey");
+                        saveEnrolledPasskey(enrolledPrimary);
+                        primaryPasskey = enrolledPrimary;
+                      }
+                      const walletState = await ensurePasskeyWalletInitialized({
+                        client: lkClient,
+                        userSeed,
+                        passkey: primaryPasskey,
+                      });
+                      const backupPasskey = await enrollBrowserPasskey(
+                        undefined,
+                        "HushSend Backup Passkey"
+                      );
+                      const { feePayer } = await getSponsorRelayerInfo();
+                      const signer = createBrowserSecp256r1Signer(primaryPasskey);
+                      const built = await buildAddBackupPasskeyAuthorityTx({
+                        client: lkClient,
+                        feePayer,
+                        walletPda: walletState.walletPda,
+                        adminSigner: { type: "secp256r1", signer },
+                        backupPasskey,
+                      });
+                      const submitted = await sponsorAndSubmitLazorKitTx({
+                        client: lkClient,
+                        instructions: built.instructions,
+                      });
+                      setPasskeyStatus(
+                        "Backup passkey authority added (" +
+                          built.newAuthorityPda.toBase58() +
+                          "). Tx: " +
+                          submitted.signature
+                      );
+                    } catch (err: unknown) {
+                      setSendError(err instanceof Error ? err.message : String(err));
+                    } finally { setPasskeyBusy(false); }
+                  }}
+                    className="px-4 py-2 rounded-full bg-[#E7F7F0] border border-[#00C076]/40 text-[#17231C] text-[12px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45">
+                    <KeyRound className="w-3.5 h-3.5 text-[#00C076]" />
+                    Add Backup Passkey
+                  </button>
+                </div>
+                {passkeyStatus && <div className="text-[12px] text-[#17231C] font-medium">{passkeyStatus}</div>}
               </div>
             </>
           )}

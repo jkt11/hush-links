@@ -1,6 +1,8 @@
 {
   "dependencies": {
+    "@coral-xyz/anchor": "^0.32.1",
     "@hushsend/sdk": "*",
+    "@lazorkit/sdk-legacy": "^2.1.0",
     "@solana-mobile/wallet-adapter-mobile": "^3.0.1",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
@@ -30,6 +32,7 @@
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
     "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
     "typescript": "7.0.2"
   },
   "workspaces": [
