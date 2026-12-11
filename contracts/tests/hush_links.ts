@@ -140,7 +140,7 @@ describe("hush_links escrow protocol", () => {
       .rpc();
 
     const recipientAfter = await connection.getBalance(recipient.publicKey);
-    const expectedFee = 75_000; // 0.30% of 0.025 SOL (> 50,000 floor)
+    const expectedFee = 0; // 0% protocol fee
     expect(recipientAfter - recipientBefore).to.equal(25_000_000 - expectedFee);
   });
 
