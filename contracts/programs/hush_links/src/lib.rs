@@ -331,18 +331,16 @@ pub mod hush_links {
     pub fn create_confidential_link(
         ctx: Context<CreateConfidentialLink>,
         claim_pubkey: Pubkey,
-        amount: u64,
         expires_at: i64,
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         require!(expires_at > now, HushError::InvalidExpiry);
-        require!(amount >= MIN_SPL_AMOUNT, HushError::AmountBelowMinimum);
 
         let link = &mut ctx.accounts.hush_link;
         link.maker = ctx.accounts.maker.key();
         link.claim_pubkey = claim_pubkey;
         link.mint = Some(ctx.accounts.mint.key());
-        link.amount = amount;
+        link.amount = 0;
         link.expires_at = expires_at;
         link.bump = ctx.bumps.hush_link;
         link.is_confidential = true;
@@ -505,6 +503,7 @@ pub mod hush_links {
     pub fn claim_confidential_link<'info>(
         ctx: Context<'_, '_, '_, 'info, ClaimConfidentialLink<'info>>,
         confidential_transfer_ix_data: Vec<u8>,
+        close_vault_ata: bool,
     ) -> Result<()> {
         let link = &ctx.accounts.hush_link;
         let now = Clock::get()?.unix_timestamp;
@@ -551,12 +550,24 @@ pub mod hush_links {
             &infos,
             signer_seeds,
         )?;
+        if close_vault_ata {
+            close_account(CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                CloseAccount {
+                    account: ctx.accounts.vault_ata.to_account_info(),
+                    destination: ctx.accounts.maker.to_account_info(),
+                    authority: ctx.accounts.hush_link.to_account_info(),
+                },
+                signer_seeds,
+            ))?;
+        }
         Ok(())
     }
 
     pub fn cancel_confidential_link<'info>(
         ctx: Context<'_, '_, '_, 'info, CancelConfidentialLink<'info>>,
         confidential_recall_ix_data: Vec<u8>,
+        close_vault_ata: bool,
     ) -> Result<()> {
         let link = &ctx.accounts.hush_link;
         let now = Clock::get()?.unix_timestamp;
@@ -606,6 +617,17 @@ pub mod hush_links {
             &infos,
             signer_seeds,
         )?;
+        if close_vault_ata {
+            close_account(CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                CloseAccount {
+                    account: ctx.accounts.vault_ata.to_account_info(),
+                    destination: ctx.accounts.maker.to_account_info(),
+                    authority: ctx.accounts.hush_link.to_account_info(),
+                },
+                signer_seeds,
+            ))?;
+        }
         Ok(())
     }
 }

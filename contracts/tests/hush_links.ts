@@ -91,7 +91,7 @@ describe("hush_links escrow protocol", () => {
       .signers([relayer, claimAuthority])
       .rpc();
 
-    const expectedFee = 300_000; // 0.30% of 0.1 SOL
+    const expectedFee = 0; // 0% protocol fee
     const expectedNet = 100_000_000 - expectedFee;
 
     const recipientAfter = await connection.getBalance(recipient.publicKey);
@@ -226,7 +226,7 @@ describe("hush_links escrow protocol", () => {
       .signers([relayer, claimAuthority])
       .rpc();
 
-    const expectedFee = BigInt(300_000); // 0.30 USDC
+    const expectedFee = BigInt(0); // 0% protocol fee
     const expectedNet = BigInt(depositAmount) - expectedFee;
 
     const recipientTokenAcc = await getAccount(connection, recipientAta);
@@ -457,7 +457,7 @@ describe("hush_links escrow protocol", () => {
 
     const expiresAt = new anchor.BN(Math.floor(Date.now() / 1000) + 3600);
     await program.methods
-      .createConfidentialLink(claimAuthority.publicKey, new anchor.BN(2_000_000), expiresAt)
+      .createConfidentialLink(claimAuthority.publicKey, expiresAt)
       .accounts({
         maker: maker.publicKey,
         mint: confMint,
@@ -507,7 +507,7 @@ describe("hush_links escrow protocol", () => {
     let rejectedStrangerCancel = false;
     try {
       await program.methods
-        .cancelConfidentialLink(Buffer.from([27, 7]))
+        .cancelConfidentialLink(Buffer.from([27, 7]), false)
         .accounts({
           caller: stranger.publicKey,
           maker: maker.publicKey,
@@ -528,7 +528,7 @@ describe("hush_links escrow protocol", () => {
     let rejectedEmptyProof = false;
     try {
       await program.methods
-        .claimConfidentialLink(Buffer.alloc(0))
+        .claimConfidentialLink(Buffer.alloc(0), false)
         .accounts({
           feePayer: relayer.publicKey,
           claimAuthority: claimAuthority.publicKey,
@@ -591,7 +591,7 @@ describe("hush_links escrow protocol", () => {
 
     const shortExpiry = new anchor.BN(Math.floor(Date.now() / 1000) + 2);
     await program.methods
-      .createConfidentialLink(claimAuthority.publicKey, new anchor.BN(2_000_000), shortExpiry)
+      .createConfidentialLink(claimAuthority.publicKey, shortExpiry)
       .accounts({
         maker: maker.publicKey,
         mint: confMint,
@@ -610,7 +610,7 @@ describe("hush_links escrow protocol", () => {
     let rejectedExpired = false;
     try {
       await program.methods
-        .claimConfidentialLink(Buffer.from([27, 7]))
+        .claimConfidentialLink(Buffer.from([27, 7]), false)
         .accounts({
           feePayer: relayer.publicKey,
           claimAuthority: claimAuthority.publicKey,
