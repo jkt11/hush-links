@@ -20,7 +20,7 @@ const PILLARS = [
   {
     icon: RotateCcw,
     title: "4. Maker Recall, Expiry & Transparent Fees",
-    body: "Creation and recall carry a 0% protocol fee: makers can close unclaimed links anytime at /recall (or anyone after expires_at) to recover 100% of funds and account rent. Claims deduct 0.30% (0.00005 SOL or $0.05 USDC floor).",
+    body: "Creation and recall carry a 0% protocol fee: makers can close unclaimed links anytime at /recall (or anyone after expires_at) to recover 100% of funds and account rent. Claims carry a 0% protocol fee for now.",
   },
 ];
 

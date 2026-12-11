@@ -129,6 +129,7 @@ export default function HomePage() {
         );
       }
 
+      const hostLabel = typeof window !== "undefined" ? window.location.host : "this app";
       let signature: string;
       if (signTransaction) {
         setSubmitStage("Sign in Wallet...");
@@ -136,12 +137,17 @@ export default function HomePage() {
           signTransaction(tx),
           new Promise<never>((_, reject) =>
             setTimeout(
-              () => reject(new Error("Mobile browser wallet bridge timed out. Open hushsend.site inside Phantom or Solflare's built-in browser to sign directly.")),
+              () =>
+                reject(
+                  new Error(
+                    `Mobile browser wallet bridge timed out. Open ${hostLabel} inside Phantom or Solflare's built-in browser to sign directly.`
+                  )
+                ),
               30_000
             )
           ),
         ]);
-        setSubmitStage("Broadcasting to Devnet...");
+        setSubmitStage(`Broadcasting to ${getClusterLabel()}...`);
         signature = await connection.sendRawTransaction(signed.serialize(), {
           skipPreflight: false,
           preflightCommitment: "confirmed",
@@ -187,12 +193,17 @@ export default function HomePage() {
     } catch (err: unknown) {
       const anyErr = err as { name?: string; message?: string; error?: { message?: string } };
       const rawMsg = anyErr?.error?.message || anyErr?.message || String(err);
-      const label = anyErr?.name && anyErr.name !== "Error" ? `[${anyErr.name}] ` : "";
-      setError(
-        rawMsg.includes("InvalidAccountForFee")
-          ? "Wallet has 0 Devnet SOL to pay transaction and escrow rent fees."
-          : label + (rawMsg || "Failed to create Hush Link.")
-      );
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes("invalidaccountforfee") || lower.includes("insufficient lamports")) {
+        setError(`Wallet has 0 ${getClusterLabel()} SOL to pay transaction and escrow rent fees.`);
+      } else if (lower.includes("user rejected") || lower.includes("rejected the request") || lower.includes("4001")) {
+        setError("Wallet approval was cancelled before signing.");
+      } else if (lower.includes("timed out")) {
+        setError(rawMsg);
+      } else {
+        const label = anyErr?.name && anyErr.name !== "Error" ? `[${anyErr.name}] ` : "";
+        setError(label + (rawMsg || "Failed to create Hush Link."));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -373,7 +384,7 @@ export default function HomePage() {
 
                 <div className="bg-[#F4FAF6] border border-[#E2EBE6] rounded-2xl p-3.5 sm:p-4 space-y-1.5 text-[12px] sm:text-[13px]">
                   <div className="flex justify-between gap-2 text-[#5C6661]">
-                    <span>Gasless Relayer Fee (0.30%)</span>
+                    <span>Gasless Relayer Fee (0%)</span>
                     <span className="font-mono-tabular font-medium shrink-0">{formatAssetAmount(fee, asset)} {asset}</span>
                   </div>
                   <div className="flex justify-between gap-2 font-bold text-[#17231C]">
@@ -545,7 +556,7 @@ export default function HomePage() {
               <ul className="space-y-2.5 text-[14px] text-[#17231C] font-medium">
                 <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Locks SOL or USDC in a [&quot;hush_link&quot;, claim_pubkey] PDA with #fragment or HKDF-SHA256 keys</li>
                 <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Gasless settlement via /api/claim into any Solana wallet or compatible exchange deposit</li>
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> 0% creation and recall fee: 100% of unclaimed funds and PDA rent return to maker</li>
+                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> 0% HushSend platform fee on creation and recall (100% of unclaimed funds and PDA rent return to maker)</li>
               </ul>
             </div>
           </div>

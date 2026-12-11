@@ -284,9 +284,7 @@ export function calculateProtocolFee(amount: bigint, _asset: AssetKind): {
   fee: bigint;
   net: bigint;
 } {
-  const minFee = BigInt(50_000);
-  const bpsFee = (amount * BigInt(30)) / BigInt(10_000);
-  const fee = bpsFee > minFee ? bpsFee : minFee;
+  const fee = BigInt(0);
   const net = amount > fee ? amount - fee : BigInt(0);
   return { fee, net };
 }

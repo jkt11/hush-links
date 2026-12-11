@@ -29,15 +29,31 @@ export default function RecallPage() {
     setError(null);
     setStatus(null);
     setLinkData(null);
+    const raw = input.trim();
+    if (!raw) {
+      setError("Paste a valid Hush Link URL or Escrow ID.");
+      return;
+    }
+    const match = raw.match(/\/c\/([1-9A-HJ-NP-Za-km-z]{32,44})/);
+    const candidate = match
+      ? match[1]
+      : raw.split("#")[0].split("?")[0].split("/").filter(Boolean).pop() || "";
+    let pda: PublicKey;
     try {
-      const match = input.trim().match(/\/c\/([1-9A-HJ-NP-Za-km-z]{32,44})/);
-      const addr = match ? match[1] : input.trim().split("#")[0];
-      const pda = new PublicKey(addr);
-      const decoded = await fetchHushLink(connection, pda);
-      if (!decoded) return setError("This link has already been claimed or refunded.");
-      setLinkData(decoded);
+      pda = new PublicKey(candidate);
     } catch {
       setError("Paste a valid Hush Link URL or Escrow ID.");
+      return;
+    }
+    try {
+      const decoded = await fetchHushLink(connection, pda);
+      if (!decoded) {
+        setError("No active escrow found—this link may have already been claimed or refunded.");
+        return;
+      }
+      setLinkData(decoded);
+    } catch {
+      setError("Unable to reach RPC to inspect this escrow. Retry in a moment.");
     }
   }
 
