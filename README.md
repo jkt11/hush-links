@@ -8,7 +8,7 @@ HushSend provides a permissionless Anchor escrow primitive, TypeScript SDK, and 
 
 - **Live Devnet Reference App:** https://hushsend.site
 - **Devnet Program ID:** `TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak`
-- **Hosted Relayer Fee (`hushsend.site`):** `0.30%` on gasless claim (`0.00005 SOL` or `$0.05 USDC` floor) to cover sponsored gas and infrastructure; creation, recall, and self-hosted deployments run with zero protocol fees.
+- **Protocol Fee:** `0%` across link creation, gasless claim, recall, and self-hosted deployments (SPL links include a refundable sender-paid receiver ATA rent reserve so fresh recipient wallets claim without draining relayer SOL).
 - **License:** MIT
 
 ---
@@ -26,11 +26,11 @@ HushSend solves all three with a non-custodial Anchor escrow vault, client-side 
 
 ## How It Works
 
-1. **Escrow Creation:** Sender generates an ephemeral Ed25519 claim keypair, derives the PDA from `["hush_link", claim_pubkey]`, and locks SOL or SPL tokens in one transaction.
+1. **Escrow Creation:** Sender generates an ephemeral Ed25519 claim keypair, derives the PDA from `["hush_link", claim_pubkey]`, and locks SOL or SPL tokens (plus a dynamic receiver ATA rent reserve for SPL links) in one transaction.
 2. **Client-Side Secret:** The secret stays strictly in the URL `#fragment`, which browsers never transmit to HTTP servers.
 3. **Two Key Modes:** Standard (`#<secret>`) or Two-Channel (`#2c.<secretA>` + `Secret B` combined client-side via `HKDF-SHA256`).
 4. **Gasless Settlement:** Recipient signs with `claim_authority` and submits to `/api/claim` with zero SOL required.
-5. **Recall & Expiry:** Unclaimed links close via `/recall` or after `expires_at`, returning 100% of locked funds and account rent to the maker.
+5. **Recall & Expiry:** Unclaimed links close via `/recall` or after `expires_at`, returning 100% of locked funds, unused ATA rent reserves, and account rent to the maker.
 
 ---
 
@@ -187,7 +187,7 @@ HushSend is open-source, non-custodial payout infrastructure for Solana. Every p
 | **Core SDK & MCP Server (`@hushsend/sdk`, `@hushsend/mcp-server`)** | Open Source (MIT) | Link creation, batch payouts, two-channel claim codes, and AI agent payout tooling |
 | **Self-Hosted Relayer & Guard (`src/app/api/claim`, `solana-relayer-guard`)** | Open Source (MIT) | Reference gasless relayer, SQLite WAL spend/rate caps, and simulation verification |
 | **Client Claim & Integration Interfaces** | Open Source (MIT) | Browser fragment/code settlement, open-claim flows, and pluggable social/off-ramp/delivery interfaces |
-| **Hosted Relayer & Managed Services (`hushsend.site`)** | Optional Commercial Service | Hosted fee sponsorship (`0.30%` relay fee), managed notifications, and enterprise payout orchestration |
+| **Hosted Relayer & Managed Services (`hushsend.site`)** | Optional Commercial Service | Hosted gas sponsorship (`0%` protocol fee), managed notifications, and enterprise payout orchestration |
 
 ## Implementation Status & Roadmap
 
