@@ -160,7 +160,7 @@ Run directly via `npx` (requires Node.js `>=22.5.0` for built-in atomic SQLite `
       "args": ["-y", "@hushsend/mcp-server"],
       "env": {
         "HUSHSEND_PAYER_KEYPAIR_PATH": "/path/to/payer-keypair.json",
-        "SOLANA_RPC_URL": "[https://api.devnet.solana.com](https://api.devnet.solana.com)",
+        "SOLANA_RPC_URL": "https://api.devnet.solana.com",
         "HUSHSEND_MCP_MAX_PER_LINK_USDC": "10",
         "HUSHSEND_MCP_MAX_SESSION_USDC": "50"
       }
