@@ -199,15 +199,15 @@ HushSend is open-source, non-custodial payout infrastructure for Solana. Every p
 | **Guarded Gasless Relayer (`/api/claim` + `solana-relayer-guard`)** | Implemented | SQLite WAL spending caps, allowlists, compute-budget validation, and simulation |
 | **MCP Server (`@hushsend/mcp-server`)** | Implemented | AI agent payout tooling with local spend-guard reservations |
 | **Passkey Smart-Wallet Vaults (LazorKit V2)** | Implemented on Devnet | Non-custodial `secp256r1` passkey vaults, `/api/wallet/sponsor` gas sponsorship, session-scoped transfers, and backup passkey recovery |
-| **Token-2022 Confidential Transfer CPI** | Devnet-Validated (Experimental) | End-to-end Anchor CPI verified on Devnet ([Verification Report](docs/confidential-devnet-verification.md)); pending external audit before Mainnet |
-| **Mainnet Deployment, Off-Ramps & Social Claims** | Planned | Scheduled following independent security review |
+| **Token-2022 Confidential Transfer CPI** | Devnet-Validated (Experimental) | End-to-end Anchor CPI verified on Devnet ([Verification Report](docs/confidential-devnet-verification.md)); hardening via stateful fuzzing and static analysis prior to Mainnet |
+| **Mainnet Deployment, Off-Ramps & Social Claims** | Planned | Planned following invariant test coverage, static analysis, and capped-TVL Mainnet rollout |
 
 ### Delivery Phases
 
 - **Phase 1 — Core Protocol & Relayer Infrastructure (Devnet Complete):** MIT-licensed Anchor escrow contracts, TypeScript SDK, MCP server, and `solana-relayer-guard` reference relayer.
 - **Phase 2 — Browser Wallet & Off-Ramp Rails (Planned):** Client-side browser-wallet outbound transfer flows and pluggable open-source fiat off-ramp adapters.
 - **Phase 3 — Social Claims & Mainnet Scale (Planned):** Non-custodial social-handle claim flows and Mainnet program deployment.
-- **Phase 4 — Confidential Amounts Mainnet Hardening ([ADR-002](docs/ADR-002-confidential-payments.md)):** Independent cryptographic review and Mainnet rollout of Token-2022 Confidential Balances (`claim_confidential_link`, `cancel_confidential_link`) currently validated on Devnet.
+- **Phase 4 — Confidential Amounts Mainnet Hardening ([ADR-002](docs/ADR-002-confidential-payments.md)):** ZK proof validation hardening, fuzz testing, and capped Mainnet rollout of Token-2022 Confidential Balances (`claim_confidential_link`, `cancel_confidential_link`) currently validated on Devnet.
 
 ---
 
