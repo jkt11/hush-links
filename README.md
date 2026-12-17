@@ -34,6 +34,18 @@ HushSend solves all three with a non-custodial Anchor escrow vault, client-side 
 
 ---
 
+## Integration Pattern: Embedded Payment Inbox
+
+Applications with existing user accounts (forums, marketplaces, gaming communities, creator platforms) can use HushSend as a headless payout rail so users receive SOL and USDC without connecting or registering a Solana wallet first:
+
+1. **Create Escrow:** On payout or tip, the host app calls `@hushsend/sdk` to lock funds into a `hush_links` Anchor PDA escrow.
+2. **Store Metadata, Protect Authority:** The app stores payment references (ID, amount, sender, status) for its dashboard UI. Avoid storing plaintext bearer secrets in a shared database—deliver claim codes through the authenticated session or encrypt credentials at rest scoped to the recipient.
+3. **In-App Claim:** The recipient opens their dashboard, clicks **Claim**, picks a destination Solana wallet, and settles gaslessly via `/api/claim` with zero SOL required.
+
+HushSend remains recipient-identity-agnostic (no emails, handles, or phone numbers on-chain or in the escrow), while the host app keeps ownership of user accounts, notifications, and UI.
+
+---
+
 ## TypeScript SDK Quickstart (`@hushsend/sdk`)
 
 ```bash
