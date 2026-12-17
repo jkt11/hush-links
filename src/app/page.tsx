@@ -1,590 +1,312 @@
-"use client";
+import Link from "next/link";
+import { PROGRAM_ID, getExplorerAddressUrl } from "@/lib/hush-links";
 
-import React, { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
-import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
-import { Transaction } from "@solana/web3.js";
-import QRCode from "react-qr-code";
-import {
-  ArrowRight, Building2, Check, Copy, ExternalLink,
-  KeyRound, Link2, ShieldCheck, Smartphone, Sparkles, Wallet, XCircle,
-} from "lucide-react";
-import {
-  AssetKind, LinkSecurityMode, buildCreateSolLinkIx, buildCreateSplLinkIx,
-  calculateProtocolFee, deriveHushLinkPda, deriveTwoChannelKeypair,
-  encodeTwoChannelFragment, formatAssetAmount, generateLinkSecret,
-  generateTwoChannelSecrets, keypairFromFragmentSecret, parseAssetAmount,
-  parseTwoChannelFragment,
-} from "@/lib/hush-links";
-import { getClusterLabel, getExplorerTxUrl } from "@/lib/hush-links";
+const SDK_SNIPPET = `import { createHushClient, type LinkSigner } from "@hushsend/sdk";
 
-const RECEIVER_CHANNELS = [
-  { icon: Smartphone, label: "Instant Browser Wallet", tag: "0 SOL" },
-  { icon: Wallet, label: "Solana Wallet", tag: "0 SOL" },
-  { icon: Building2, label: "Exchange Deposit", tag: "0 SOL" },
-  { icon: KeyRound, label: "Claim Codes", tag: "No Link" },
+const client = createHushClient({
+  rpcUrl: "https://api.devnet.solana.com",
+  signer: walletSigner, // { publicKey, signTransaction }
+  relayerUrl: "/api/claim",
+  baseUrl: "https://hushsend.site",
+});
+
+// 1. Lock SOL or USDC in a non-custodial Anchor PDA escrow
+const created = await client.create({
+  asset: "SOL",
+  amount: "0.25",
+  ttlSeconds: 3600,
+  mode: "two_channel",
+});
+
+// 2. Recipient settles with 0 SOL (relayer sponsors network fees)
+const claimed = await client.claim({
+  claimUrl: created.claimUrl,
+  recipient: recipientPublicKey,
+  secretB: created.secretB,
+});`;
+
+const CAPABILITIES = [
+  {
+    title: "Anchor Escrow Program",
+    body: "Minimal, permissionless PDA vaults derived from [\"hush_link\", claim_pubkey]. Unclaimed funds and unused ATA rent reserves return 100% to the maker on recall or expiry.",
+    tag: "On-chain",
+  },
+  {
+    title: "TypeScript SDK (@hushsend/sdk)",
+    body: "Create, claim, and recall single or batched payouts with deterministic PDA derivation, idempotent resume, and typed HushRelayerError handling.",
+    tag: "npm package",
+  },
+  {
+    title: "Claim Links & Two-Channel Codes",
+    body: "Secrets live strictly in the URL #fragment (never sent to HTTP servers) or split across #2c.<secretA> + Secret B via HKDF-SHA256 for DM-safe distribution.",
+    tag: "Client-side auth",
+  },
+  {
+    title: "Batch Payouts & Bulk Recall",
+    body: "Pack multi-recipient payouts across legacy (1,232B) or opt-in v1 (4,096B) transactions using client.createBatch() and sweep unclaimed escrows with recallBatch().",
+    tag: "High-throughput",
+  },
+  {
+    title: "MCP Server (@hushsend/mcp-server)",
+    body: "Built for AI agents and automated payout workflows. Let agents issue escrow-backed bounties and rewards programmatically without custodial key pools.",
+    tag: "Agent-ready",
+  },
+  {
+    title: "0% Protocol Fee",
+    body: "0% fee across creation, claiming, recall, and self-hosted deployments. Network fees on claims are sponsored by the relayer; SPL senders front a refundable ATA rent reserve.",
+    tag: "Open-source MIT",
+  },
 ];
 
-const EXPIRY_OPTIONS = [
-  { label: "24h", seconds: 86400 },
-  { label: "7d", seconds: 604800 },
-  { label: "30d", seconds: 2592000 },
+const STEPS = [
+  {
+    step: "01",
+    title: "Create Escrow",
+    body: "Generate an ephemeral Ed25519 claim keypair client-side and lock SOL or USDC inside a deterministic Anchor PDA vault.",
+  },
+  {
+    step: "02",
+    title: "Deliver Credential",
+    body: "Share the claim link (#fragment) or pasteable two-channel Claim Code inside your app's authenticated inbox, DM, or agent workflow.",
+  },
+  {
+    step: "03",
+    title: "Settle with 0 SOL",
+    body: "Recipients sign with claim_authority and settle into any Solana wallet or compatible exchange deposit address. The relayer sponsors claim network fees.",
+  },
+];
+
+const SCENARIOS = [
+  {
+    title: "Contributor rewards",
+    body: "Distribute bounties and contributor payments without collecting recipient wallet addresses beforehand.",
+  },
+  {
+    title: "DAO and community payouts",
+    body: "Create individual or batch payouts with built-in claim windows and full recall of unclaimed escrows.",
+  },
+  {
+    title: "Automated payment workflows",
+    body: "Give applications and AI agents a programmatic way to create, track, and settle payouts via SDK or MCP.",
+  },
 ];
 
 export default function HomePage() {
-  const router = useRouter();
-  const { connection } = useConnection();
-  const { publicKey, sendTransaction, signTransaction, connected } = useWallet();
-  const [asset, setAsset] = useState<AssetKind>("SOL");
-  const [amountInput, setAmountInput] = useState("0.1");
-  const [expirySeconds, setExpirySeconds] = useState(604800);
-  const [securityMode, setSecurityMode] = useState<LinkSecurityMode>("standard");
-  const [submitting, setSubmitting] = useState(false);
-  const [submitStage, setSubmitStage] = useState("Locking Escrow...");
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<"url" | "code" | null>(null);
-  const [redeemInput, setRedeemInput] = useState("");
-  const [redeemError, setRedeemError] = useState<string | null>(null);
-  const [createdLink, setCreatedLink] = useState<{
-    url: string;
-    code: string;
-    unlockCode: string | null;
-    pda: string;
-    signature: string;
-    amountDisplay: string;
-    mode: LinkSecurityMode;
-  } | null>(null);
-
-  const parsedAmount = useMemo(() => {
-    try {
-      return parseAssetAmount(amountInput, asset);
-    } catch {
-      return BigInt(0);
-    }
-  }, [amountInput, asset]);
-  const { fee, net } = useMemo(() => calculateProtocolFee(parsedAmount, asset), [parsedAmount, asset]);
-  const minAmount = asset === "SOL" ? BigInt(10_000_000) : BigInt(1_000_000);
-
-  async function handleCreateLink(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!connected || !publicKey) return setError(`Connect a ${getClusterLabel()} wallet in the card first.`);
-    if (parsedAmount < minAmount) return setError(asset === "SOL" ? "Minimum 0.01 SOL" : "Minimum 1.00 USDC");
-
-    setSubmitting(true);
-    setSubmitStage("Preparing Escrow...");
-    try {
-      let fragment = "";
-      let shareCode = "";
-      let unlockCode: string | null = null;
-      let claimPubkey;
-      let linkPda;
-
-      if (securityMode === "two_channel") {
-        const secrets = generateTwoChannelSecrets();
-        const derived = await deriveTwoChannelKeypair(secrets.secretA, secrets.secretB);
-        if (!derived) {
-          throw new Error("Failed to derive two-channel claim keypair.");
-        }
-        claimPubkey = derived.claimKeypair.publicKey;
-        linkPda = derived.linkPda;
-        fragment = encodeTwoChannelFragment(secrets.secretA);
-        shareCode = fragment;
-        unlockCode = secrets.secretB;
-      } else {
-        const generated = generateLinkSecret();
-        claimPubkey = generated.claimKeypair.publicKey;
-        linkPda = generated.linkPda;
-        fragment = generated.secretBase58;
-        shareCode = generated.secretBase58;
-      }
-
-      const expiresAt = Math.floor(Date.now() / 1000) + expirySeconds;
-      const ix = asset === "SOL"
-        ? buildCreateSolLinkIx({
-            maker: publicKey,
-            claimPubkey,
-            amount: parsedAmount,
-            expiresAt,
-          })
-        : buildCreateSplLinkIx({
-            maker: publicKey,
-            claimPubkey,
-            amount: parsedAmount,
-            expiresAt,
-          });
-
-      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
-      const tx = new Transaction({ feePayer: publicKey, blockhash, lastValidBlockHeight }).add(ix);
-      setSubmitStage("Simulating Escrow...");
-      const sim = await connection.simulateTransaction(tx);
-      if (sim.value.err) {
-        const logTail = (sim.value.logs || []).slice(-3).join(" | ");
-        throw new Error(
-          "Escrow simulation failed (" +
-            JSON.stringify(sim.value.err) +
-            ")" +
-            (logTail ? ": " + logTail : "")
-        );
-      }
-
-      const hostLabel = typeof window !== "undefined" ? window.location.host : "this app";
-      let signature: string;
-      if (signTransaction) {
-        const expectedMsgBytes = tx.compileMessage().serialize();
-        setSubmitStage("Sign in Wallet...");
-        const signed = await Promise.race([
-          signTransaction(tx),
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    `Mobile browser wallet bridge timed out. Open ${hostLabel} inside Phantom or Solflare's built-in browser to sign directly.`
-                  )
-                ),
-              30_000
-            )
-          ),
-        ]);
-        const signedMsgBytes = signed.compileMessage().serialize();
-        if (
-          signedMsgBytes.length !== expectedMsgBytes.length ||
-          signedMsgBytes.some((byte, idx) => byte !== expectedMsgBytes[idx])
-        ) {
-          throw new Error("Wallet modified transaction instructions before signing. Broadcast aborted.");
-        }
-        setSubmitStage(`Broadcasting to ${getClusterLabel()}...`);
-        signature = await connection.sendRawTransaction(signed.serialize(), {
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
-        });
-      } else {
-        setSubmitStage("Approve in Wallet...");
-        signature = await sendTransaction(tx, connection, { skipPreflight: false });
-      }
-
-      setSubmitStage("Confirming on Solana...");
-      const deadline = Date.now() + 18_000;
-      while (Date.now() < deadline) {
-        try {
-          const { value } = await Promise.race([
-            connection.getSignatureStatuses([signature]),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("rpc-timeout")), 4000)),
-          ]);
-          const status = value[0];
-          if (status?.err) {
-            throw new Error("Transaction failed on-chain: " + JSON.stringify(status.err));
-          }
-          if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
-            break;
-          }
-        } catch (pollErr: unknown) {
-          if (pollErr instanceof Error && pollErr.message.startsWith("Transaction failed")) {
-            throw pollErr;
-          }
-        }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-
-      const origin = typeof window !== "undefined" ? window.location.origin : "https://hushsend.site";
-      setCreatedLink({
-        url: `${origin}/c/${linkPda.toBase58()}#${fragment}`,
-        code: shareCode,
-        unlockCode,
-        pda: linkPda.toBase58(),
-        signature,
-        amountDisplay: `${formatAssetAmount(parsedAmount, asset)} ${asset}`,
-        mode: securityMode,
-      });
-    } catch (err: unknown) {
-      const anyErr = err as { name?: string; message?: string; error?: { message?: string } };
-      const rawMsg = anyErr?.error?.message || anyErr?.message || String(err);
-      const lower = rawMsg.toLowerCase();
-      if (lower.includes("invalidaccountforfee") || lower.includes("insufficient lamports")) {
-        setError(`Wallet has 0 ${getClusterLabel()} SOL to pay transaction and escrow rent fees.`);
-      } else if (lower.includes("user rejected") || lower.includes("rejected the request") || lower.includes("4001")) {
-        setError("Wallet approval was cancelled before signing.");
-      } else if (lower.includes("timed out")) {
-        setError(rawMsg);
-      } else {
-        const label = anyErr?.name && anyErr.name !== "Error" ? `[${anyErr.name}] ` : "";
-        setError(label + (rawMsg || "Failed to create Hush Link."));
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleRedeemCode(e: React.FormEvent) {
-    e.preventDefault();
-    setRedeemError(null);
-    const trimmed = redeemInput.trim();
-    if (!trimmed) return;
-
-    if (trimmed.includes("#")) {
-      const [beforeHash, rawHash] = trimmed.split("#");
-      const parsed = parseTwoChannelFragment(rawHash || "");
-      const match = beforeHash.match(/\/c\/([1-9A-HJ-NP-Za-km-z]{32,44})/);
-      if (match && match[1]) {
-        router.push(`/c/${match[1]}#${rawHash}`);
-        return;
-      }
-      if (parsed.isTwoChannel) {
-        setRedeemError("Open the full Two-Channel link URL so the escrow address is included.");
-        return;
-      }
-      const kp = keypairFromFragmentSecret(rawHash || "");
-      if (!kp) {
-        setRedeemError("Enter a valid Claim Code or Hush Link.");
-        return;
-      }
-      const [pda] = deriveHushLinkPda(kp.publicKey);
-      router.push(`/c/${pda.toBase58()}#${rawHash}`);
-      return;
-    }
-
-    const parsed = parseTwoChannelFragment(trimmed);
-    if (parsed.isTwoChannel) {
-      setRedeemError("Open the full Two-Channel link URL (contains #2c....) rather than pasting only the prefix.");
-      return;
-    }
-
-    const kp = keypairFromFragmentSecret(trimmed);
-    if (!kp) {
-      setRedeemError("Enter a valid Claim Code or Hush Link.");
-      return;
-    }
-    const [pda] = deriveHushLinkPda(kp.publicKey);
-    router.push(`/c/${pda.toBase58()}#${trimmed}`);
-  }
+  const programId = PROGRAM_ID.toBase58();
 
   return (
     <div className="w-full flex flex-col">
-      <section className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 pt-10 sm:pt-16 pb-14 sm:pb-24">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-          <div className="lg:col-span-7 space-y-6">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#E7F7F0] text-[#00C076] text-xs font-bold tracking-wide">
-              <ShieldCheck className="w-3.5 h-3.5" /> Open-Source (MIT) • Solana Devnet • Non-Custodial Escrow
-            </div>
+      {/* Hero */}
+      <section className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 pt-14 sm:pt-24 pb-14 sm:pb-20">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E7F7F0] text-[#059669] text-[12px] font-semibold tracking-wide mb-6">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#00C076]" />
+          Open-source Solana infrastructure • Devnet reference implementation
+        </div>
 
-            <h1 className="text-4xl sm:text-6xl font-extrabold tracking-[-0.04em] leading-[1.04] text-[#17231C]">
-              Escrow payouts via <span className="text-[#00C076]">links &amp; Claim Codes.</span>
-            </h1>
+        <h1 className="text-[36px] sm:text-[54px] font-extrabold tracking-[-0.04em] leading-[1.08] text-[#17231C] max-w-[780px]">
+          Payout infrastructure for Solana applications<span className="text-[#00C076]">.</span>
+        </h1>
 
-            <p className="text-[16px] sm:text-[18px] text-[#5C6661] leading-relaxed max-w-xl">
-              Send SOL or USDC without knowing the recipient wallet address upfront. Recipients settle gaslessly with 0 SOL via /api/claim, and senders can recall unclaimed funds anytime.
+        <p className="mt-5 text-[16px] sm:text-[19px] leading-[1.6] text-[#4A5550] max-w-[650px]">
+          Escrow payouts via links and Claim Codes. Create, distribute, and recall non-custodial SOL and USDC payouts without collecting recipient wallet addresses upfront.
+        </p>
+
+        <div className="mt-8 flex flex-wrap items-center gap-3.5">
+          <a
+            href="https://github.com/jkt11/hush-links#typescript-sdk-quickstart-hushsendsdk"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center px-5 py-3 rounded-xl bg-[#17231C] text-white text-[14px] font-semibold hover:bg-[#00C076] transition-colors"
+          >
+            Explore the SDK ↗
+          </a>
+          <Link
+            href="/demo"
+            className="inline-flex items-center justify-center px-5 py-3 rounded-xl border border-[#E2EBE6] bg-[#FFFFFF] text-[#17231C] text-[14px] font-semibold hover:border-[#17231C] transition-colors"
+          >
+            Try reference app →
+          </Link>
+          <a
+            href="https://github.com/jkt11/hush-links"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center px-4 py-3 text-[14px] font-medium text-[#4A5550] hover:text-[#17231C] transition-colors"
+          >
+            View on GitHub ↗
+          </a>
+        </div>
+
+        <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] font-medium text-[#5C6661]">
+          <span>Anchor Program</span>
+          <span className="text-[#C8D5CE]">•</span>
+          <span>TypeScript SDK</span>
+          <span className="text-[#C8D5CE]">•</span>
+          <span>Batch Payouts</span>
+          <span className="text-[#C8D5CE]">•</span>
+          <span>Claim Codes</span>
+          <span className="text-[#C8D5CE]">•</span>
+          <span>MCP Server</span>
+          <span className="text-[#C8D5CE]">•</span>
+          <span className="text-[#17231C] font-semibold">0% Protocol Fee</span>
+        </div>
+      </section>
+
+      {/* Code Example */}
+      <section className="w-full border-y border-[#E2EBE6] bg-[#F9FCFA] py-14 sm:py-18">
+        <div className="max-w-[1160px] mx-auto px-4 sm:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="lg:col-span-5 space-y-4">
+            <h2 className="text-[24px] sm:text-[28px] font-bold tracking-[-0.03em] text-[#17231C]">
+              Headless payout rail, live in minutes
+            </h2>
+            <p className="text-[15px] leading-[1.65] text-[#4A5550]">
+              Plug HushSend into an existing app, forum, marketplace, or AI agent. Your app keeps user accounts and notifications; HushSend handles non-custodial escrow and relayer-sponsored settlement so recipients never need SOL to claim.
             </p>
-
-            <div className="space-y-2.5 pt-1">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Supported settlement targets</div>
-              <div className="flex flex-wrap gap-2">
-                {RECEIVER_CHANNELS.map((ch) => {
-                  const Icon = ch.icon;
-                  return (
-                    <div
-                      key={ch.label}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#F9FCFA] border border-[#E2EBE6] text-[12px] font-semibold text-[#17231C]"
-                    >
-                      <Icon className="w-3.5 h-3.5 text-[#00C076]" />
-                      <span>{ch.label}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#E7F7F0] text-[#00C076] font-bold">
-                        {ch.tag}
-                      </span>
-                    </div>
-                  );
-                })}
+            <div className="pt-2 space-y-2 text-[13px] text-[#5C6661]">
+              <div className="font-mono bg-[#FFFFFF] border border-[#E2EBE6] rounded-lg px-3.5 py-2.5 text-[#17231C] overflow-x-auto">
+                npm install @hushsend/sdk @solana/web3.js @solana/spl-token
               </div>
+              <p>
+                Devnet Program ID:{" "}
+                <a
+                  href={getExplorerAddressUrl(programId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-[#17231C] underline hover:text-[#00C076] break-all"
+                >
+                  {programId}
+                </a>
+              </p>
             </div>
           </div>
 
-          <div className="lg:col-span-5 w-full min-w-0">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#5C6661]">Create Link (Devnet)</span>
-              <WalletMultiButton />
+          <div className="lg:col-span-7">
+            <div className="rounded-2xl border border-[#E2EBE6] bg-[#17231C] text-[#E7F7F0] overflow-hidden shadow-sm">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10 text-[12px] font-mono text-white/60">
+                <span>payout.ts</span>
+                <span>@hushsend/sdk</span>
+              </div>
+              <pre className="p-4 sm:p-5 text-[12.5px] sm:text-[13px] leading-[1.6] font-mono overflow-x-auto">
+                <code>{SDK_SNIPPET}</code>
+              </pre>
             </div>
-
-            {!createdLink ? (
-              <form
-                onSubmit={handleCreateLink}
-                className="w-full bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-4 sm:p-7 space-y-5 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.10)]"
-              >
-                <div className="space-y-1.5">
-                  <label className="text-[12px] font-semibold text-[#5C6661]">Amount &amp; Asset</label>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="flex bg-[#F4FAF6] border border-[#E2EBE6] rounded-2xl p-1 shrink-0">
-                      {(["SOL", "USDC"] as const).map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          onClick={() => {
-                            setAsset(item);
-                            setAmountInput(item === "SOL" ? "0.1" : "5");
-                          }}
-                          className={`px-3.5 py-1.5 rounded-xl text-[13px] font-bold transition-colors cursor-pointer ${
-                            asset === item ? "bg-[#00C076] text-[#FFFFFF] shadow-xs" : "text-[#5C6661] hover:text-[#17231C]"
-                          }`}
-                        >
-                          {item}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={amountInput}
-                      onChange={(e) => setAmountInput(e.target.value)}
-                      className="min-w-0 flex-1 bg-[#F9FCFA] border border-[#E2EBE6] focus:border-[#00C076] rounded-2xl px-3.5 py-2 text-right font-mono-tabular text-lg sm:text-xl font-bold text-[#17231C] outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-semibold text-[#5C6661]">Auto-Expiry</label>
-                    <div className="grid grid-cols-3 gap-1 bg-[#F4FAF6] border border-[#E2EBE6] rounded-2xl p-1">
-                      {EXPIRY_OPTIONS.map((o) => (
-                        <button
-                          key={o.seconds}
-                          type="button"
-                          onClick={() => setExpirySeconds(o.seconds)}
-                          className={`py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer ${
-                            expirySeconds === o.seconds ? "bg-[#FFFFFF] text-[#00C076] shadow-xs" : "text-[#5C6661]"
-                          }`}
-                        >
-                          {o.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-semibold text-[#5C6661]">Key Protection</label>
-                    <div className="grid grid-cols-2 gap-1 bg-[#F4FAF6] border border-[#E2EBE6] rounded-2xl p-1">
-                      <button
-                        type="button"
-                        onClick={() => setSecurityMode("standard")}
-                        className={`py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer ${
-                          securityMode === "standard" ? "bg-[#FFFFFF] text-[#00C076] shadow-xs" : "text-[#5C6661]"
-                        }`}
-                      >
-                        Standard
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSecurityMode("two_channel")}
-                        className={`py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer ${
-                          securityMode === "two_channel" ? "bg-[#FFFFFF] text-[#00C076] shadow-xs" : "text-[#5C6661]"
-                        }`}
-                      >
-                        2-Channel
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {securityMode === "two_channel" && (
-                  <div className="p-3 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[12px] text-[#5C6661]">
-                    Generates two independent 128-bit secrets combined client-side via <strong className="text-[#17231C]">HKDF-SHA256</strong>: Secret A stays in the URL fragment and Secret B is sent separately.
-                  </div>
-                )}
-
-                <div className="bg-[#F4FAF6] border border-[#E2EBE6] rounded-2xl p-3.5 sm:p-4 space-y-1.5 text-[12px] sm:text-[13px]">
-                  <div className="flex justify-between gap-2 text-[#5C6661]">
-                    <span>Gasless Relayer Fee (0%)</span>
-                    <span className="font-mono-tabular font-medium shrink-0">{formatAssetAmount(fee, asset)} {asset}</span>
-                  </div>
-                  <div className="flex justify-between gap-2 font-bold text-[#17231C]">
-                    <span>Recipient Receives (0 SOL Gas)</span>
-                    <span className="font-mono-tabular text-[#00C076] shrink-0">{formatAssetAmount(net, asset)} {asset}</span>
-                  </div>
-                </div>
-
-                {error && <div className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[13px] font-medium text-[#DC2626]">{error}</div>}
-
-                <button
-                  type="submit"
-                  disabled={submitting || !connected}
-                  className="w-full py-3.5 sm:py-4 rounded-full bg-[#00C076] hover:bg-[#16C784] disabled:opacity-45 text-[#FFFFFF] font-bold text-[14px] sm:text-[15px] flex items-center justify-center gap-2 shadow-[0_10px_24px_-6px_rgba(0,192,118,0.5)] transition-all cursor-pointer"
-                >
-                  <Link2 className="w-4 h-4 shrink-0" />
-                  <span>{submitting ? submitStage : connected ? `Create ${asset} Hush Link` : "Connect Wallet Above"}</span>
-                  {!submitting && connected && <ArrowRight className="w-4 h-4 shrink-0" />}
-                </button>
-              </form>
-            ) : (
-              <div className="w-full bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-4 sm:p-7 space-y-5 shadow-[0_20px_50px_-15px_rgba(23,35,28,0.10)]">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E7F7F0] text-[#00C076] font-bold">
-                    <Sparkles className="w-4 h-4" /> Funded • {createdLink.amountDisplay}
-                  </span>
-                  <a
-                    href={getExplorerTxUrl(createdLink.signature)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#5C6661] hover:text-[#00C076] font-semibold flex items-center gap-1"
-                  >
-                    Explorer <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-                <div className="bg-[#F9FCFA] border border-[#E2EBE6] p-4 rounded-2xl w-fit mx-auto">
-                  <QRCode value={createdLink.url} size={140} />
-                </div>
-                <div className="space-y-2">
-                  <div className="flex gap-2 min-w-0">
-                    <input
-                      type="text"
-                      readOnly
-                      value={createdLink.url}
-                      className="min-w-0 flex-1 bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl px-3 py-2.5 font-mono-tabular text-[12px] text-[#17231C] outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(createdLink.url);
-                        setCopied("url");
-                        setTimeout(() => setCopied(null), 2000);
-                      }}
-                      className="px-4 py-2.5 rounded-2xl bg-[#00C076] text-[#FFFFFF] text-[13px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                    >
-                      {copied === "url" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      {copied === "url" ? "Copied Link" : "Copy Link"}
-                    </button>
-                  </div>
-
-                  {createdLink.mode === "standard" && (
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[#F4FAF6] border border-[#E2EBE6] text-[12px]">
-                      <span className="text-[#5C6661] truncate">
-                        No-link mode: <strong className="font-mono-tabular text-[#17231C]">{createdLink.code.slice(0, 10)}...</strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(createdLink.code);
-                          setCopied("code");
-                          setTimeout(() => setCopied(null), 2000);
-                        }}
-                        className="font-bold text-[#00C076] hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        {copied === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copied === "code" ? "Copied Code" : "Copy Claim Code"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {createdLink.mode === "two_channel" && createdLink.unlockCode && (
-                  <div className="p-3.5 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2 text-[12px]">
-                    <div className="font-bold text-[#B45309] flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4 shrink-0" /> Send Unlock Code Over a Separate Channel
-                    </div>
-                    <div className="flex items-center justify-between gap-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl px-3 py-2">
-                      <span className="font-mono-tabular font-bold text-[#17231C] break-all">{createdLink.unlockCode}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(createdLink.unlockCode!);
-                          setCopied("code");
-                          setTimeout(() => setCopied(null), 2000);
-                        }}
-                        className="font-bold text-[#B45309] hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        {copied === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copied === "code" ? "Copied" : "Copy"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex justify-between pt-3 border-t border-[#E2EBE6] text-[12px] text-[#5C6661]">
-                  <span className="font-mono-tabular">PDA: {createdLink.pda.slice(0, 6)}...{createdLink.pda.slice(-6)}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreatedLink(null);
-                      setCopied(null);
-                    }}
-                    className="font-bold text-[#00C076] hover:underline cursor-pointer"
-                  >
-                    Create another →
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <form onSubmit={handleRedeemCode} className="mt-4 bg-[#F9FCFA] border border-[#E2EBE6] rounded-2xl p-3.5 sm:p-4 space-y-2">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-bold text-[#17231C] flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[#00C076]" /> Don&apos;t click links in DMs? Redeem a Claim Code
-                </span>
-              </div>
-              <div className="flex gap-2 min-w-0">
-                <input
-                  type="text"
-                  value={redeemInput}
-                  onChange={(e) => setRedeemInput(e.target.value)}
-                  placeholder="Paste Claim Code or Hush Link"
-                  className="min-w-0 flex-1 bg-[#FFFFFF] border border-[#E2EBE6] focus:border-[#00C076] rounded-xl px-3 py-2 font-mono-tabular text-[12px] text-[#17231C] outline-none"
-                />
-                <button
-                  type="submit"
-                  className="px-3.5 py-2 rounded-xl bg-[#17231C] hover:bg-[#00C076] text-[#FFFFFF] text-[12px] font-bold shrink-0 transition-colors cursor-pointer"
-                >
-                  Redeem
-                </button>
-              </div>
-              {redeemError && <p className="text-[11px] font-medium text-[#DC2626]">{redeemError}</p>}
-            </form>
           </div>
         </div>
       </section>
 
-      <section id="how-it-works" className="w-full border-t border-[#E2EBE6] bg-[#F9FCFA] py-14 sm:py-20 px-4 sm:px-8">
-        <div className="max-w-[1160px] mx-auto space-y-12">
-          <div className="max-w-2xl space-y-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#00C076]">Payout primitive for apps, operators &amp; agents</span>
-            <h2 className="text-2xl sm:text-4xl font-extrabold tracking-[-0.03em] text-[#17231C]">
-              Escrow settlement without upfront recipient addresses.
+      {/* How It Works */}
+      <section className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 py-14 sm:py-20">
+        <div className="mb-10">
+          <h2 className="text-[24px] sm:text-[30px] font-bold tracking-[-0.03em] text-[#17231C]">
+            How it works
+          </h2>
+          <p className="mt-2 text-[15px] text-[#5C6661]">
+            Recipient-identity agnostic by design: no emails, handles, or phone numbers stored on-chain.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {STEPS.map((item) => (
+            <div
+              key={item.step}
+              className="rounded-2xl border border-[#E2EBE6] bg-[#FFFFFF] p-6"
+            >
+              <span className="font-mono text-[12px] font-semibold text-[#00C076]">
+                STEP {item.step}
+              </span>
+              <h3 className="mt-2 text-[18px] font-bold text-[#17231C]">
+                {item.title}
+              </h3>
+              <p className="mt-2 text-[14px] leading-[1.6] text-[#4A5550]">
+                {item.body}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Capabilities */}
+      <section className="w-full border-t border-[#E2EBE6] bg-[#F9FCFA] py-14 sm:py-20">
+        <div className="max-w-[1160px] mx-auto px-4 sm:px-8">
+          <div className="mb-10">
+            <h2 className="text-[24px] sm:text-[30px] font-bold tracking-[-0.03em] text-[#17231C]">
+              Developer capabilities
             </h2>
+            <p className="mt-2 text-[15px] text-[#5C6661]">
+              Everything needed to ship non-custodial payouts without building escrow or relayer infrastructure from scratch.
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-6 space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#788078]">Direct Address Transfer</div>
-              <ul className="space-y-2.5 text-[14px] text-[#5C6661]">
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Requires collecting and validating a recipient public key before sending</li>
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Fresh wallets with 0 SOL cannot pay network fees to move or claim SPL tokens</li>
-                <li className="flex items-start gap-2.5"><XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" /> Irreversible once broadcast if the recipient never claims or loses access</li>
-              </ul>
-            </div>
-
-            <div className="bg-[#FFFFFF] border-2 border-[#00C076] rounded-3xl p-6 space-y-3 shadow-xs">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#00C076]">HushSend Escrow Primitive</div>
-              <ul className="space-y-2.5 text-[14px] text-[#17231C] font-medium">
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Locks SOL or USDC in a [&quot;hush_link&quot;, claim_pubkey] PDA with #fragment or HKDF-SHA256 keys</li>
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> Gasless settlement via /api/claim into any Solana wallet or compatible exchange deposit</li>
-                <li className="flex items-start gap-2.5"><Check className="w-4 h-4 text-[#00C076] shrink-0 mt-0.5" /> 0% HushSend platform fee on creation and recall (100% of unclaimed funds and PDA rent return to maker)</li>
-              </ul>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {[
-              { icon: Smartphone, title: "Gasless /api/claim", desc: "Recipients settle with 0 SOL behind program allowlists, simulation, and SQLite WAL relayer rate limits." },
-              { icon: KeyRound, title: "Two-Channel Secrets", desc: "Split claim entropy across #2c.<secretA> and an out-of-band Secret B combined client-side via HKDF-SHA256." },
-              { icon: Building2, title: "Maker Recall & Expiry", desc: "Close unclaimed escrows anytime at /recall or after expires_at to recover 100% of funds and account rent." },
-              { icon: Wallet, title: "TypeScript SDK (MIT)", desc: "Integrate programmatically via createHushLink() in src/lib/hush-links.ts or runnable agent scripts in examples/." },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div key={item.title} className="bg-[#FFFFFF] border border-[#E2EBE6] rounded-3xl p-5 space-y-2.5">
-                  <div className="w-9 h-9 rounded-2xl bg-[#E7F7F0] text-[#00C076] flex items-center justify-center"><Icon className="w-4 h-4" /></div>
-                  <h3 className="text-[16px] font-bold text-[#17231C]">{item.title}</h3>
-                  <p className="text-[13px] text-[#5C6661] leading-relaxed">{item.desc}</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {CAPABILITIES.map((cap) => (
+              <div
+                key={cap.title}
+                className="rounded-2xl border border-[#E2EBE6] bg-[#FFFFFF] p-5 flex flex-col justify-between"
+              >
+                <div>
+                  <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-[#059669] bg-[#E7F7F0] px-2.5 py-0.5 rounded-full">
+                    {cap.tag}
+                  </span>
+                  <h3 className="mt-3 text-[16px] font-bold text-[#17231C]">
+                    {cap.title}
+                  </h3>
+                  <p className="mt-2 text-[13.5px] leading-[1.6] text-[#4A5550]">
+                    {cap.body}
+                  </p>
                 </div>
-              );
-            })}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Intended Use Cases + Reference App CTA */}
+      <section className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 py-14 sm:py-20">
+        <div className="mb-8">
+          <h2 className="text-[24px] sm:text-[30px] font-bold tracking-[-0.03em] text-[#17231C]">
+            Built for apps, operators & agents
+          </h2>
+          <p className="mt-2 text-[15px] text-[#5C6661]">
+            Intended application scenarios for HushSend&apos;s escrow payout primitive.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-10">
+          {SCENARIOS.map((s) => (
+            <div
+              key={s.title}
+              className="rounded-2xl border border-[#E2EBE6] bg-[#FFFFFF] p-6"
+            >
+              <h3 className="text-[16px] font-bold text-[#17231C]">{s.title}</h3>
+              <p className="mt-2 text-[14px] leading-[1.6] text-[#4A5550]">
+                {s.body}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-2xl border border-[#E2EBE6] bg-[#F9FCFA] p-6 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+          <div className="max-w-[600px]">
+            <h3 className="text-[18px] sm:text-[20px] font-bold text-[#17231C]">
+              Try the working Devnet reference app
+            </h3>
+            <p className="mt-1.5 text-[14px] leading-[1.6] text-[#5C6661]">
+              Test the end-to-end escrow creation, Claim Code, and recall lifecycle directly in your browser at{" "}
+              <code className="font-mono text-[#17231C]">hushsend.site/demo</code>.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 shrink-0">
+            <Link
+              href="/demo"
+              className="inline-flex items-center justify-center px-5 py-3 rounded-xl bg-[#00C076] text-[#FFFFFF] text-[14px] font-semibold hover:bg-[#059669] transition-colors"
+            >
+              Open /demo →
+            </Link>
+            <Link
+              href="/recall"
+              className="inline-flex items-center justify-center px-5 py-3 rounded-xl border border-[#E2EBE6] bg-[#FFFFFF] text-[#17231C] text-[14px] font-semibold hover:border-[#17231C] transition-colors"
+            >
+              Recall Escrow
+            </Link>
           </div>
         </div>
       </section>
