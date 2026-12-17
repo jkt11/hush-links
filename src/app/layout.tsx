@@ -40,7 +40,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </Link>
 
               <nav className="flex items-center gap-4 sm:gap-9 text-[13px] sm:text-[14px] font-medium text-[#4A5550]">
-                <Link href="/#how-it-works" className="hover:text-[#17231C] transition-colors">How it works</Link>
                 <Link href="/recall" className="hover:text-[#17231C] transition-colors">Recall</Link>
                 <Link href="/info" className="hover:text-[#17231C] transition-colors">Security</Link>
                   <a href={"https" + "://github.com/jkt11/hush-links"} target="_blank" rel="noreferrer" className="hover:text-[#17231C] transition-colors">GitHub</a>
