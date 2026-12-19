@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HushSend — Non-Custodial Escrow Payout Infrastructure on Solana</title>
+  <meta name="description" content="Open-source (MIT) Anchor escrow primitive, TypeScript SDK, MCP server, and guarded gasless relayer for Solana." />
+  <style>
+    :root {
+      --bg: #090b0f;
+      --surface: #11151d;
+      --surface-hover: #171c26;
+      --border: #232a36;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.12);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.12);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Notice Banner */
+    .banner {
+      background: var(--amber-soft);
+      border-bottom: 1px solid rgba(251, 191, 36, 0.25);
+      color: #fde68a;
+      font-size: 0.875rem;
+      padding: 10px 16px;
+      text-align: center;
+    }
+    .banner a { color: #fde68a; text-decoration: underline; font-weight: 600; }
+
+    /* Nav */
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 16px 0;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.15rem;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand-badge {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      font-weight: 600;
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      font-size: 0.9rem;
+      flex-wrap: wrap;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 44px;
+      border-bottom: 1px solid var(--border);
+    }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--accent);
+      margin-bottom: 14px;
+      display: inline-block;
+    }
+    h1 {
+      font-size: clamp(2rem, 4.5vw, 2.9rem);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      margin-bottom: 16px;
+      max-width: 780px;
+    }
+    .lead {
+      font-size: 1.08rem;
+      color: var(--muted);
+      max-width: 740px;
+      margin-bottom: 28px;
+    }
+    .cta-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 32px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:hover { text-decoration: none; }
+    .btn-primary {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+    }
+    .btn-primary:hover { background: #d0d7de; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn-secondary:hover { background: var(--surface-hover); border-color: #364152; }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .meta-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .meta-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .meta-value {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    /* Sections */
+    section {
+      padding: 52px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    h2 {
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    h3 {
+      font-size: 1.05rem;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+    .section-desc {
+      color: var(--muted);
+      margin-bottom: 24px;
+      max-width: 720px;
+    }
+
+    /* Cards Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card p {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .step-num {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 6px;
+      display: inline-block;
+      margin-bottom: 10px;
+    }
+
+    /* Code Blocks */
+    .code-wrap {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin: 16px 0;
+    }
+    .code-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 14px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    pre {
+      padding: 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.55;
+      color: #c9d1d9;
+    }
+    code.inline {
+      font-family: var(--mono);
+      font-size: 0.84em;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: #e6edf3;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      text-align: left;
+    }
+    th, td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      background: #141923;
+    }
+    tr:last-child td { border-bottom: none; }
+    .status-pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .pill-live { background: var(--green-soft); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.25); }
+    .pill-exp { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.25); }
+    .pill-plan { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.25); }
+
+    /* Lists */
+    ul.clean {
+      list-style: none;
+      display: grid;
+      gap: 10px;
+    }
+    ul.clean li {
+      padding-left: 18px;
+      position: relative;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+    ul.clean li::before {
+      content: "→";
+      position: absolute;
+      left: 0;
+      color: var(--accent);
+      font-family: var(--mono);
+    }
+    ul.clean li strong { color: var(--text); }
+
+    /* Footer */
+    footer {
+      padding: 36px 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    footer a { color: var(--text); }
+  </style>
+</head>
+<body>
+
+  <div class="banner">
+    Hosted Devnet relayer demo is temporarily paused during infrastructure migration. Full MIT-licensed Anchor contracts, <code class="inline">@hushsend/sdk</code>, <code class="inline">@hushsend/mcp-server</code>, and tests are live on <a href="https://github.com/jkt11/hush-links" target="_blank" rel="noopener">GitHub</a>.
+  </div>
+
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        HushSend
+        <span class="brand-badge">MIT · Solana Devnet</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#how-it-works">How It Works</a>
+        <a href="#sdk">SDK</a>
+        <a href="#mcp">MCP Server</a>
+        <a href="#security">Security</a>
+        <a href="#status">Status</a>
+        <a href="https://github.com/jkt11/hush-links" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- Hero -->
+    <div class="hero">
+      <span class="eyebrow">hush-links · Open-Source Solana Payout Infrastructure</span>
+      <h1>Non-custodial escrow payouts via links &amp; Claim Codes.</h1>
+      <p class="lead">
+        HushSend provides a permissionless Anchor escrow primitive, TypeScript SDK, MCP server, and guarded gasless relayer that let applications, payout operators, and AI agents send SOL or USDC without needing the recipient's wallet address upfront. Recipients claim gaslessly with 0 SOL required.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/jkt11/hush-links" target="_blank" rel="noopener">View Repository on GitHub</a>
+        <a class="btn btn-secondary" href="https://explorer.solana.com/address/TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak?cluster=devnet" target="_blank" rel="noopener">Inspect Devnet Program</a>
+        <a class="btn btn-secondary" href="https://t.me/jkvt11" target="_blank" rel="noopener">Contact on Telegram</a>
+      </div>
+
+      <div class="meta-grid">
+        <div class="meta-card">
+          <div class="meta-label">Devnet Program ID</div>
+          <div class="meta-value">TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak</div>
+        </div>
+        <div class="meta-card">
+          <div class="meta-label">Protocol Fee</div>
+          <div class="meta-value">0% (creation, claim, recall &amp; self-host)</div>
+        </div>
+        <div class="meta-card">
+          <div class="meta-label">License</div>
+          <div class="meta-value">MIT Open Source</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Why -->
+    <section>
+      <h2>Why HushSend</h2>
+      <p class="section-desc">Distributing payouts, rewards, or agent bounties on Solana still hits friction at the last mile:</p>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Unknown Recipient Addresses</h3>
+          <p>Senders often have a handle, session, or agent task ID rather than a Solana public key.</p>
+        </div>
+        <div class="card">
+          <h3>Zero-SOL Gas Barrier</h3>
+          <p>Receiving USDC into a fresh wallet fails when the recipient holds 0 SOL for ATA rent or transaction fees. SPL links include a refundable sender-paid ATA rent reserve.</p>
+        </div>
+        <div class="card">
+          <h3>Link Click Hesitation</h3>
+          <p>Users and automated workflows often avoid raw URLs in DMs. HushSend supports pasteable two-channel Claim Codes alongside standard links.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- How It Works -->
+    <section id="how-it-works">
+      <h2>How It Works</h2>
+      <p class="section-desc">Client-side secrets stay out of servers, while on-chain PDAs enforce authority and expiry.</p>
+      <div class="grid-2">
+        <div class="card">
+          <span class="step-num">01 · Escrow Creation</span>
+          <p>Sender generates an ephemeral Ed25519 claim keypair, derives the PDA from <code class="inline">["hush_link", claim_pubkey]</code>, and locks SOL or SPL tokens (plus dynamic receiver ATA rent reserve) in one transaction.</p>
+        </div>
+        <div class="card">
+          <span class="step-num">02 · Client-Side Secret &amp; Two Modes</span>
+          <p>Secrets stay strictly in the URL <code class="inline">#fragment</code> (never sent to HTTP servers). Supports Standard (<code class="inline">#&lt;secret&gt;</code>) or Two-Channel (<code class="inline">#2c.&lt;secretA&gt;</code> + Secret B via HKDF-SHA256).</p>
+        </div>
+        <div class="card">
+          <span class="step-num">03 · Gasless Settlement</span>
+          <p>Recipient signs with <code class="inline">claim_authority</code> and submits to <code class="inline">/api/claim</code> with zero SOL required, settling into any Solana wallet or compatible exchange deposit address.</p>
+        </div>
+        <div class="card">
+          <span class="step-num">04 · Recall &amp; Expiry</span>
+          <p>Unclaimed links close via <code class="inline">/recall</code> or after <code class="inline">expires_at</code>, returning 100% of locked funds, unused ATA rent reserves, and account rent to the maker.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SDK Quickstart -->
+    <section id="sdk">
+      <h2>TypeScript SDK (<code class="inline">@hushsend/sdk</code>)</h2>
+      <p class="section-desc">Use <code class="inline">createHushClient()</code> for single links, two-channel claim codes, batch payouts, and bulk recall.</p>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>Install</span><span>npm</span></div>
+        <pre>npm install @hushsend/sdk @solana/web3.js @solana/spl-token</pre>
+      </div>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>Create &amp; Claim</span><span>TypeScript</span></div>
+        <pre>import { createHushClient, HushRelayerError, type LinkSigner } from "@hushsend/sdk";
+
+const signer: LinkSigner = {
+  publicKey: walletPublicKey,
+  signTransaction: (tx) => signWithWallet(tx),
+};
+
+const client = createHushClient({
+  rpcUrl: "https://api.devnet.solana.com",
+  signer,
+  relayerUrl: "/api/claim",
+  relayerTimeoutMs: 15_000,
+  baseUrl: "https://hushsend.site",
+});
+
+const created = await client.create({
+  asset: "SOL",
+  amount: "0.25",
+  ttlSeconds: 3600,
+  mode: "two_channel",
+});
+
+try {
+  const claimed = await client.claim({
+    claimUrl: created.claimUrl,
+    recipient: recipientPublicKey,
+    secretB: created.secretB,
+  });
+  console.log("Claimed signature:", claimed.signature);
+} catch (err) {
+  if (err instanceof HushRelayerError) {
+    console.error("Relayer error:", err.code, err.status, err.linkPda, err.message);
+  } else {
+    throw err;
+  }
+}</pre>
+      </div>
+
+      <div class="code-wrap">
+        <div class="code-header"><span>Batch Payouts &amp; Bulk Recall (Legacy &amp; v1 4,096-byte Packing)</span><span>TypeScript</span></div>
+        <pre>const batch = await client.createBatch({
+  batchId: "sprint-42-payouts",
+  defaultAsset: "USDC",
+  defaultTtlSeconds: 14 * 86400,
+  items: [
+    { amount: "250" },
+    { amount: "100" },
+    { amount: "50", mode: "two_channel" },
+  ],
+});
+
+// Recall any unclaimed links from that batch
+const recalled = await client.recallBatch({
+  batchId: "sprint-42-payouts",
+  count: batch.items.length,
+});</pre>
+      </div>
+      <p style="color: var(--muted); font-size: 0.88rem;">
+        Batch PDAs derive deterministically from <code class="inline">(maker, batchId, index)</code> with idempotent resume (<code class="inline">skipExisting: true</code>). Always redact URL <code class="inline">#fragment</code> secrets before logging.
+      </p>
+    </section>
+
+    <!-- MCP Server -->
+    <section id="mcp">
+      <h2>AI Agent Payout MCP Server (<code class="inline">@hushsend/mcp-server</code>)</h2>
+      <p class="section-desc">Standalone stdio MCP server for creating and verifying gasless USDC claim links with atomic SQLite SpendGuard caps (requires Node.js &gt;= 22.5.0).</p>
+      <ul class="clean" style="margin-bottom: 16px;">
+        <li><strong>Tools:</strong> <code class="inline">create_usdc_claim_link</code>, <code class="inline">verify_claim_link</code>, <code class="inline">check_relayer_health</code></li>
+        <li><strong>Spend Caps:</strong> <code class="inline">HUSHSEND_MCP_MAX_PER_LINK_USDC</code> (default 10), <code class="inline">HUSHSEND_MCP_MAX_SESSION_USDC</code> (default 50)</li>
+      </ul>
+      <div class="code-wrap">
+        <div class="code-header"><span>MCP Configuration</span><span>JSON</span></div>
+        <pre>{
+  "mcpServers": {
+    "hushsend": {
+      "command": "npx",
+      "args": ["-y", "@hushsend/mcp-server"],
+      "env": {
+        "HUSHSEND_PAYER_KEYPAIR_PATH": "/path/to/payer-keypair.json",
+        "SOLANA_RPC_URL": "https://api.devnet.solana.com",
+        "HUSHSEND_MCP_MAX_PER_LINK_USDC": "10",
+        "HUSHSEND_MCP_MAX_SESSION_USDC": "50"
+      }
+    }
+  }
+}</pre>
+      </div>
+    </section>
+
+    <!-- Security -->
+    <section id="security">
+      <h2>Security &amp; Relayer Hardening</h2>
+      <ul class="clean">
+        <li><strong>Non-Custodial Escrow:</strong> Funds sit in <code class="inline">hush_links</code> PDAs verified on-chain against <code class="inline">claim_authority</code> (claims) or <code class="inline">maker</code> (recalls). Operators cannot freeze or redirect funds.</li>
+        <li><strong>Client-Side Secrets:</strong> URL <code class="inline">#fragment</code> keys and Secret B stay client-side and never hit <code class="inline">/api/claim</code>.</li>
+        <li><strong>Relayer Guard (<code class="inline">solana-relayer-guard</code>):</strong> Verifies program ID, discriminators (<code class="inline">claim_link</code>, <code class="inline">claim_spl_link</code>, <code class="inline">claim_confidential_link</code>), ComputeBudget, mint allowlists, confidential proof accounts, and pre-flight simulation, backed by SQLite WAL rate limits and float-floor spend tracking.</li>
+        <li><strong>Passkey Smart-Wallet Sponsorship:</strong> <code class="inline">/api/wallet/sponsor</code> supports LazorKit V2 WebAuthn (<code class="inline">secp256r1</code>) smart-wallet initialization, bounded session-key transfers, and backup passkey enrollment.</li>
+      </ul>
+    </section>
+
+    <!-- Status & Open Core -->
+    <section id="status">
+      <h2>Implementation Status &amp; Roadmap</h2>
+      <div class="table-wrap" style="margin-top: 16px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Status</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Core SOL &amp; SPL Escrow (<code class="inline">create_link</code>, <code class="inline">claim_link</code>, <code class="inline">cancel_link</code>)</td>
+              <td><span class="status-pill pill-live">Devnet Live</span></td>
+              <td>Anchor PDA escrow with expiry and maker recall (<code class="inline">TwFGREWSoDPPmaJDJN1b3Dza5UJ1haqv7ZDx7jhPDak</code>).</td>
+            </tr>
+            <tr>
+              <td>TypeScript SDK (<code class="inline">@hushsend/sdk</code>)</td>
+              <td><span class="status-pill pill-live">Implemented</span></td>
+              <td>Single links, batch payouts, two-channel claim codes, and confidential CPI helpers.</td>
+            </tr>
+            <tr>
+              <td>Guarded Gasless Relayer (<code class="inline">solana-relayer-guard</code>)</td>
+              <td><span class="status-pill pill-live">Implemented</span></td>
+              <td>SQLite WAL spending caps, allowlists, compute-budget validation, and simulation.</td>
+            </tr>
+            <tr>
+              <td>MCP Server (<code class="inline">@hushsend/mcp-server</code>)</td>
+              <td><span class="status-pill pill-live">Implemented</span></td>
+              <td>AI agent payout tooling with local spend-guard reservations.</td>
+            </tr>
+            <tr>
+              <td>Passkey Smart-Wallet Vaults (LazorKit V2)</td>
+              <td><span class="status-pill pill-live">Devnet Live</span></td>
+              <td>Non-custodial <code class="inline">secp256r1</code> vaults, <code class="inline">/api/wallet/sponsor</code> gas sponsorship, and backup recovery.</td>
+            </tr>
+            <tr>
+              <td>Token-2022 Confidential Transfer CPI</td>
+              <td><span class="status-pill pill-exp">Experimental</span></td>
+              <td>End-to-end Anchor CPI verified on Devnet; hardening via fuzzing &amp; static analysis before Mainnet.</td>
+            </tr>
+            <tr>
+              <td>Mainnet Deployment, Off-Ramps &amp; Social Claims</td>
+              <td><span class="status-pill pill-plan">Planned</span></td>
+              <td>Following invariant test coverage, static analysis, and capped-TVL Mainnet rollout.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Local Setup -->
+    <section style="border-bottom: none;">
+      <h2>Local Setup &amp; Self-Hosting</h2>
+      <div class="code-wrap">
+        <div class="code-header"><span>Clone &amp; Run</span><span>Shell</span></div>
+        <pre>git clone https://github.com/jkt11/hush-links.git
+cd hush-links
+npm install
+cp .env.example .env.local
+npm test
+npm run dev</pre>
+      </div>
+      <p style="color: var(--muted); font-size: 0.88rem;">
+        Requires Node.js 22+ for <code class="inline">node:sqlite</code>. For Anchor builds and tests, run <code class="inline">anchor build &amp;&amp; anchor test</code> inside <code class="inline">contracts/</code>.
+      </p>
+    </section>
+
+  </main>
+
+  <footer class="container">
+    <div>HushSend (<a href="https://github.com/jkt11/hush-links" target="_blank" rel="noopener">jkt11/hush-links</a>) · MIT License</div>
+    <div>
+      <a href="https://x.com/cryptojkvt" target="_blank" rel="noopener">@cryptojkvt</a> ·
+      <a href="https://t.me/jkvt11" target="_blank" rel="noopener">t.me/jkvt11</a>
+    </div>
+  </footer>
+
+</body>
+</html>
